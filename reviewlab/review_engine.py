@@ -27,7 +27,7 @@ class ReviewEngine:
         self.create_reviewer({"name": "Codex CLI", "kind": "codex_cli"})
         self.create_reviewer({"name": "Claude CLI", "kind": "claude_cli"})
 
-    def create_reviewer(self, payload):
+    def reviewer_config(self, payload):
         kind = payload.get("kind")
         require(kind in ("openai_compatible", "codex_cli", "claude_cli"), "接入类型不合法")
         config = {
@@ -59,11 +59,44 @@ class ReviewEngine:
             except (ValueError, TypeError):
                 raise DomainError("价格必须是数字")
             require(config[field] is None or 0 <= config[field] <= 100000, "价格超出范围")
-        value = {"id": uid("reviewer"), "config": config, "config_hash": digest(config),
-                 "parent_version_id": payload.get("parent_version_id"), "created_at": now()}
-        if value["parent_version_id"]:
-            self.store.get("reviewer_versions", value["parent_version_id"])
-        return self.store.put("reviewer_versions", value)
+        return config
+
+    def create_reviewer(self, payload):
+        config = self.reviewer_config(payload)
+        return self.store.put("reviewer_versions", {
+            "id": uid("reviewer"), "config": config, "config_hash": digest(config), "created_at": now()})
+
+    def active_reviewer(self, key):
+        reviewer = self.store.get("reviewer_versions", key)
+        require(not reviewer.get("deleted_at"), "该模型接入已删除，请选择其他接入")
+        return reviewer
+
+    def preserve_runs(self, reviewer):
+        for run in self.store.list("runs"):
+            if run["reviewer_version_id"] == reviewer["id"] and not run.get("reviewer_snapshot"):
+                self.store.update("runs", run["id"], {"reviewer_snapshot": reviewer})
+
+    def check_editable(self, key):
+        for exp in self.store.list("experiments"):
+            if exp["status"] in ("queued", "running") and (
+                key in exp["reviewer_version_ids"] or key == exp.get("judge_reviewer_version_id")):
+                raise DomainError("该接入正在用于实验，请等待实验完成或取消后再修改、删除")
+
+    def update_reviewer(self, key, payload):
+        config = self.reviewer_config(payload)
+        with self.store.lock:
+            reviewer = self.active_reviewer(key)
+            self.check_editable(key)
+            self.preserve_runs(reviewer)
+            return self.store.update("reviewer_versions", key, {
+                "config": config, "config_hash": digest(config), "updated_at": now()})
+
+    def delete_reviewer(self, key):
+        with self.store.lock:
+            reviewer = self.active_reviewer(key)
+            self.check_editable(key)
+            self.preserve_runs(reviewer)
+            return self.store.update("reviewer_versions", key, {"deleted_at": now()})
 
     def reviewer_status(self, reviewer):
         config = reviewer["config"]
@@ -84,23 +117,24 @@ class ReviewEngine:
             return self.events[key]
 
     def create_run(self, payload, submit=True):
-        change = self.store.get("changes", payload.get("change_id"))
-        reviewer = self.store.get("reviewer_versions", payload.get("reviewer_version_id"))
-        purpose = payload.get("purpose", "standalone")
-        require(purpose in ("standalone", "annotation", "evaluation"), "运行用途不合法")
-        timeout = bounded_int(payload.get("timeout_seconds", reviewer["config"]["timeout_seconds"]),
-                              10, 7200, "超时时间")
-        value = self.store.put("runs", {
-            "id": uid("run"), "change_id": change["id"], "reviewer_version_id": reviewer["id"],
-            "reviewer_config_hash": reviewer["config_hash"], "purpose": purpose, "status": "queued",
-            "timeout_seconds": timeout, "findings": [], "summary": "", "usage": {}, "error": None,
-            "parent_run_id": payload.get("parent_run_id"), "experiment_id": payload.get("experiment_id"),
-            "created_at": now()
-        })
-        self.event_for(value["id"])
-        if submit:
-            self.pool.submit(self.perform, value["id"])
-        return value
+        with self.store.lock:
+            change = self.store.get("changes", payload.get("change_id"))
+            reviewer = self.active_reviewer(payload.get("reviewer_version_id"))
+            purpose = payload.get("purpose", "standalone")
+            require(purpose in ("standalone", "annotation", "evaluation"), "运行用途不合法")
+            timeout = bounded_int(payload.get("timeout_seconds", reviewer["config"]["timeout_seconds"]),
+                                  10, 7200, "超时时间")
+            value = self.store.put("runs", {
+                "id": uid("run"), "change_id": change["id"], "reviewer_version_id": reviewer["id"],
+                "reviewer_config_hash": reviewer["config_hash"], "reviewer_snapshot": reviewer, "purpose": purpose, "status": "queued",
+                "timeout_seconds": timeout, "findings": [], "summary": "", "usage": {}, "error": None,
+                "parent_run_id": payload.get("parent_run_id"), "experiment_id": payload.get("experiment_id"),
+                "created_at": now()
+            })
+            self.event_for(value["id"])
+            if submit:
+                self.pool.submit(self.perform, value["id"])
+            return value
 
     def redact(self, value):
         result = value
@@ -131,7 +165,9 @@ class ReviewEngine:
                 raise Cancelled()
             self.store.update("runs", run_id, {"status": "running", "started_at": now()})
             change = self.store.get("changes", run["change_id"])
-            reviewer = self.store.get("reviewer_versions", run["reviewer_version_id"])
+            with self.store.lock:
+                latest = self.store.get("runs", run_id)
+                reviewer = latest.get("reviewer_snapshot") or self.store.get("reviewer_versions", run["reviewer_version_id"])
             config = reviewer["config"]
             self.repositories.verify(change)
             emit({"type": "start", "change_id": change["id"], "reviewer_version_id": reviewer["id"],

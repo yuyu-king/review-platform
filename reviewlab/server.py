@@ -123,6 +123,13 @@ class Handler(BaseHTTPRequestHandler):
                 result = p.datasets.freeze(body)
             elif segments == ["api", "reviewers"]:
                 result = p.reviews.create_reviewer(body)
+            elif len(segments) == 4 and segments[:2] == ["api", "reviewers"]:
+                if segments[3] == "update":
+                    result = p.reviews.update_reviewer(segments[2], body)
+                elif segments[3] == "delete":
+                    result = p.reviews.delete_reviewer(segments[2])
+                else:
+                    raise DomainError("未知操作")
             elif segments == ["api", "runs"]:
                 result = p.reviews.create_run(body)
             elif segments == ["api", "evaluations"]:

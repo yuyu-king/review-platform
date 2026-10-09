@@ -30,7 +30,7 @@ class EvaluationEngine:
         judge, info = None, None
         if judge_id:
             import json
-            reviewer = self.store.get("reviewer_versions", judge_id)
+            reviewer = self.reviews.active_reviewer(judge_id)
             config = reviewer["config"]
             require(config["kind"] == "openai_compatible", "语义 Judge 目前使用兼容 API 接入")
             message = json.dumps({"references": sample["references"], "predictions": run["findings"]}, ensure_ascii=False)
@@ -54,32 +54,33 @@ class EvaluationEngine:
         return self.store.put("evaluations", result)
 
     def create_experiment(self, payload):
-        version = self.store.get("dataset_versions", payload.get("dataset_version_id"))
-        ids = payload.get("reviewer_version_ids")
-        require(isinstance(ids, list) and ids and len(set(ids)) == len(ids), "请选择不同的 Reviewer 版本")
-        for key in ids:
-            self.store.get("reviewer_versions", key)
-        repeats = bounded_int(payload.get("repeats", 1), 1, 10, "重复次数")
-        require(len(ids)*repeats*len(version["samples"]) <= 1000, "首版单个实验最多 1000 次运行")
-        mode = payload.get("comparison_type", "system")
-        require(mode in ("system", "controlled"), "实验类型不合法")
-        judge_id = payload.get("judge_reviewer_version_id")
-        if judge_id:
-            reviewer = self.store.get("reviewer_versions", judge_id)
-            require(reviewer["config"]["kind"] == "openai_compatible", "Judge 需要兼容 API Reviewer")
-        value = self.store.put("experiments", {
-            "id": uid("experiment"), "name": text(payload.get("name"), "实验名称", 200),
-            "dataset_version_id": version["id"], "dataset_hash": version["content_hash"],
-            "reviewer_version_ids": ids, "repeats": repeats, "comparison_type": mode,
-            "control_note": str(payload.get("control_note", ""))[:10000],
-            "judge_reviewer_version_id": judge_id,
-            "status": "queued", "total_runs": len(ids)*repeats*len(version["samples"]),
-            "completed_runs": 0, "run_ids": [], "evaluation_ids": [], "errors": [], "created_at": now()
-        })
-        with self.lock:
-            self.events[value["id"]] = threading.Event()
-        self.reviews.pool.submit(self.perform_experiment, value["id"])
-        return value
+        with self.store.lock:
+            version = self.store.get("dataset_versions", payload.get("dataset_version_id"))
+            ids = payload.get("reviewer_version_ids")
+            require(isinstance(ids, list) and ids and len(set(ids)) == len(ids), "请选择不同的模型接入")
+            for key in ids:
+                self.reviews.active_reviewer(key)
+            repeats = bounded_int(payload.get("repeats", 1), 1, 10, "重复次数")
+            require(len(ids)*repeats*len(version["samples"]) <= 1000, "首版单个实验最多 1000 次运行")
+            mode = payload.get("comparison_type", "system")
+            require(mode in ("system", "controlled"), "实验类型不合法")
+            judge_id = payload.get("judge_reviewer_version_id")
+            if judge_id:
+                reviewer = self.reviews.active_reviewer(judge_id)
+                require(reviewer["config"]["kind"] == "openai_compatible", "Judge 需要兼容 API Reviewer")
+            value = self.store.put("experiments", {
+                "id": uid("experiment"), "name": text(payload.get("name"), "实验名称", 200),
+                "dataset_version_id": version["id"], "dataset_hash": version["content_hash"],
+                "reviewer_version_ids": ids, "repeats": repeats, "comparison_type": mode,
+                "control_note": str(payload.get("control_note", ""))[:10000],
+                "judge_reviewer_version_id": judge_id,
+                "status": "queued", "total_runs": len(ids)*repeats*len(version["samples"]),
+                "completed_runs": 0, "run_ids": [], "evaluation_ids": [], "errors": [], "created_at": now()
+            })
+            with self.lock:
+                self.events[value["id"]] = threading.Event()
+            self.reviews.pool.submit(self.perform_experiment, value["id"])
+            return value
 
     def perform_experiment(self, experiment_id):
         event = self.events[experiment_id]
@@ -150,7 +151,7 @@ class EvaluationEngine:
                            and e["dataset_version_id"] == exp["dataset_version_id"]), None)
                 if ev:
                     latest.append(ev)
-            reviewer = self.store.get("reviewer_versions", reviewer_id)
+            reviewer = next((r["reviewer_snapshot"] for r in selected_runs if r.get("reviewer_snapshot")), None) or self.store.get("reviewer_versions", reviewer_id)
             succeeded = [r for r in selected_runs if r["status"] == "succeeded"]
             finished = [r for r in selected_runs if r["status"] not in ("queued", "running")]
             groups.append({

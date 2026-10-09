@@ -53,3 +53,14 @@ API 测试连接本地确定性模拟网关；CLI 测试使用本地子进程，
 - 新增 6 项测试通过：提交元数据、默认 HEAD/父提交、分页、Detached HEAD、空仓库、非法路径与参数、HTTP 提交识别接口。
 - 浏览器完整流程再次通过，增加了无效路径提示、自动识别默认选择、手动输入与下拉选择互切，以及从选择器导入真实变更。
 - 窗口截图：`.verification/import-commit-picker.png`。
+
+## 文件粒度 Diff 补充验证
+
+- `node --test tests/diff-view.test.mjs`：3 项通过，覆盖多文件分组、含空格和 Unicode 路径、重命名、删除、二进制提示、空差异与 HTML 转义。
+- 浏览器完整流程通过，新增目录层级、文件切换与差异隔离、重命名及二进制提示检查；1440px 桌面与 390px 手机布局无横向溢出。
+- 截图：`.verification/diff-desktop.png`、`.verification/diff-mobile.png`。
+
+## 模型接入管理补充验证
+
+- 浏览器完整流程通过：直接修改名称和模型、记录 ID 和卡片数量不变、删除后刷新仍不可见、已删除接入不能被新任务选择、历史 Review 记录保留。
+- `python -m unittest tests.test_platform tests.test_commits -q`：38 项通过，覆盖配置校验、任务配置快照、旧任务兼容和实验执行期间配置保护。

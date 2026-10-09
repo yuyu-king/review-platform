@@ -107,6 +107,7 @@ async function action(target) {
   if(kind==="import-sample"||kind==="freeze-dataset"||kind==="new-experiment"){openForm(kind);return;}
   if(kind==="new-reviewer"){openForm("reviewer");return;}
   if(kind==="edit-reviewer"){openForm("reviewer",{reviewer:find(state.data,"reviewer_versions",id)});return;}
+  if(kind==="delete-reviewer"){openForm("delete-reviewer",{reviewer:find(state.data,"reviewer_versions",id)});return;}
   if(kind==="run-reviewer"){openForm("new-run",{reviewerId:id});return;}
   if(kind==="new-run"){openForm("new-run");return;}
   if(kind==="prelabel"){
@@ -144,6 +145,7 @@ async function action(target) {
     await refresh();return;
   }
   if(kind==="cancel-experiment"){await api("experiments/"+id+"/cancel",{});toast("已请求取消实验");await refresh();return;}
+  if(kind==="select-diff-file"){sourceGeneration++;state.source=null;state.diffPath=target.dataset.path;render();document.querySelector("#code-view").scrollTop=0;return;}
   if(kind==="show-diff"){sourceGeneration++;state.source=null;render();return;}
   if(kind==="source-anchor"){await showSource(target.dataset.path,target.dataset.side,Math.max(1,Number(target.dataset.line)-8));return;}
   if(kind==="source-next"&&state.source){await showSource(state.source.path,state.source.side,state.source.start_line+250);return;}
@@ -198,9 +200,9 @@ form.addEventListener("submit",async event=>{
     if(type==="reviewer") {
       for(const key of ["timeout_seconds","max_output_tokens","max_rounds"])payload[key]=Number(payload[key]);
       payload.use_tools=fd.has("use_tools");payload.json_mode=fd.has("json_mode");
-      if(ctx.reviewer)payload.parent_version_id=ctx.reviewer.id;
-      result=await api("reviewers",payload);route="reviewers";
+      result=await api(ctx.reviewer?"reviewers/"+ctx.reviewer.id+"/update":"reviewers",payload);route="reviewers";
     }
+    if(type==="delete-reviewer"){result=await api("reviewers/"+ctx.reviewer.id+"/delete",{});route="reviewers";}
     if(type==="score-run"){
       if(ctx.evaluation)payload.rescored_from=ctx.evaluation.id;
       result=await api("evaluations",payload);route="evaluation/"+result.id;
@@ -222,6 +224,7 @@ form.addEventListener("submit",async event=>{
 dialog.addEventListener("close",()=>{commitPicker?.dispose();commitPicker=null;});
 dialog.addEventListener("click",event=>{if(event.target===dialog)dialog.close();});
 window.addEventListener("hashchange",()=>{
+  state.diffPath=null;
   sourceGeneration++;state.source=null;state.files=[];state.filesChangeId=null;state.report=null;state.artifacts=null;
   state.route=routeKey().split("/");
   refresh();

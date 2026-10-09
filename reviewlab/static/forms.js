@@ -5,8 +5,8 @@ export const select=(name,label,options,value="")=>'<div class="field"><label fo
 const check=(name,label,value=true,note="")=>'<label class="check"><input type="checkbox" name="'+h(name)+'" '+(value?"checked":"")+'><span>'+h(label)+(note?'<small>'+h(note)+'</small>':"")+'</span></label>';
 const grid=(a,b)=>'<div class="grid-two">'+a+b+'</div>';
 const note=value=>'<div class="form-note">'+h(value)+'</div>';
-const reviewerOptions=d=>d.reviewer_versions.map(r=>[r.id,r.config.name+" · "+(r.config.model||labels[r.config.kind])+" · "+short(r.id)]);
-const judgeOptions=d=>[["","保守规则匹配 + 人工裁决"],...d.reviewer_versions.filter(r=>r.config.kind==="openai_compatible").map(r=>[r.id,"语义 Judge："+r.config.name+" · "+short(r.id)])];
+const reviewerOptions=d=>d.reviewer_versions.filter(r=>!r.deleted_at).map(r=>[r.id,r.config.name+" · "+(r.config.model||labels[r.config.kind])+" · "+short(r.id)]);
+const judgeOptions=d=>[["","保守规则匹配 + 人工裁决"],...d.reviewer_versions.filter(r=>!r.deleted_at&&r.config.kind==="openai_compatible").map(r=>[r.id,"语义 Judge："+r.config.name+" · "+short(r.id)])];
 export function evidenceFields(e={},i=0) {
   return '<div class="evidence-fields" data-evidence-index="'+i+'">'+grid(field("ep_"+i,"证据文件路径",e.path||""),select("es_"+i,"版本侧",[["head","Head · 变更后"],["base","Base · 变更前"]],e.side||"head"))+
     grid(field("el_"+i,"证据行",e.start_line||1,"number"),field("er_"+i,"证据说明",e.reason||""))+'</div>';
@@ -46,12 +46,14 @@ export function formDefinition(type,ctx) {
   if (type==="new-run") return {title:ctx.purpose==="annotation"?"AI 预标注":"创建 Review",submit:"开始后台运行",html:
     note("运行使用固定代码快照。AI 预标注的结果只会进入候选列表，仍需人工确认。")+
     select("change_id","代码变更",d.changes.map(c=>[c.id,c.title]),ctx.changeId||"")+
-    select("reviewer_version_id","Reviewer 版本",reviewerOptions(d),ctx.reviewerId||"")+
+    select("reviewer_version_id","模型接入",reviewerOptions(d),ctx.reviewerId||"")+
     select("purpose","用途",[["standalone","独立 Review"],["annotation","AI 预标注 → 数据集候选"]],ctx.purpose||"standalone")+
     '<p class="muted-note">API / CLI 会实际调用已配置的模型；使用所选 Reviewer 的时间和输出预算。</p>'};
+  if (type==="delete-reviewer") return {title:"删除模型接入",submit:"删除",html:
+    note("删除「"+ctx.reviewer.config.name+"」后，该接入将从列表和运行选项中移除。已有运行记录及结果会保留。")};
   if (type==="reviewer") {
     const c=ctx.reviewer?.config||{};
-    return {title:ctx.reviewer?"创建 Reviewer 修订版本":"新增模型接入",submit:"保存新版本",wide:true,html:
+    return {title:ctx.reviewer?"修改模型接入":"新增模型接入",submit:"保存",wide:true,html:
       note("配置中只保存密钥的环境变量名称。密钥值请保存在服务端环境或新项目的 .env.local，配置界面不接收密钥。")+
       grid(field("name","Reviewer 名称",c.name||""),select("kind","接入方式",[["openai_compatible","OpenAI 格式兼容 API"],["codex_cli","Codex CLI"],["claude_cli","Claude CLI"]],c.kind||"openai_compatible"))+
       field("model","模型名称",c.model||"","text","API 填写网关支持的模型；CLI 可留空使用默认模型。")+
@@ -62,7 +64,7 @@ export function formDefinition(type,ctx) {
       '<div data-provider-section="cli">'+field("executable","CLI 可执行文件路径",c.executable||"","text","可留空使用 PATH 中的 codex 或 claude；Windows 支持原生程序与常见 npm 安装。")+'</div>'+
       grid(field("timeout_seconds","时间预算（秒）",c.timeout_seconds||600,"number"),field("max_output_tokens","API 最大输出 Token",c.max_output_tokens||4096,"number"))+
       '<details><summary>高级配置：Prompt、工具轮数、用量价格</summary>'+
-      area("prompt","审查要求 / Prompt",c.prompt||"","留空使用内置审查要求；修改后会形成新版本。")+
+      area("prompt","审查要求 / Prompt",c.prompt||"","留空使用内置审查要求。")+
       grid(field("max_rounds","API 工具轮数",c.max_rounds||12,"number"),select("token_field","API 输出预算字段",[["max_tokens","max_tokens"],["max_completion_tokens","max_completion_tokens"]],c.token_field||"max_tokens"))+
       grid(field("input_price_per_million","输入单价（美元 / 百万 Token）",c.input_price_per_million??"","number"),field("output_price_per_million","输出单价（美元 / 百万 Token）",c.output_price_per_million??"","number"))+
       '<p class="muted-note">可不填写价格，此时成本显示为未知；CLI 提供成本时直接使用其报告值。</p></details>'};
@@ -80,7 +82,7 @@ export function formDefinition(type,ctx) {
     field("name","实验名称")+
     select("dataset_version_id","冻结数据集",d.dataset_versions.map(v=>[v.id,v.name+" / "+v.version+" · "+v.samples.length+" 样本"]))+
     '<div class="field-label">Reviewer 版本（可多选）</div><br>'+
-    d.reviewer_versions.map(r=>'<label class="check"><input name="reviewer_version_ids" type="checkbox" value="'+h(r.id)+'"><span>'+h(r.config.name)+'<small>'+h(r.config.model||labels[r.config.kind])+' · '+h(short(r.id))+'</small></span></label>').join("")+
+    d.reviewer_versions.filter(r=>!r.deleted_at).map(r=>'<label class="check"><input name="reviewer_version_ids" type="checkbox" value="'+h(r.id)+'"><span>'+h(r.config.name)+'<small>'+h(r.config.model||labels[r.config.kind])+' · '+h(short(r.id))+'</small></span></label>').join("")+
     grid(field("repeats","每个组合重复运行次数",1,"number"),select("comparison_type","实验目的",[["system","完整系统对比"],["controlled","受控变量实验"]]))+
     select("judge_reviewer_version_id","匹配方式",judgeOptions(d))+
     area("control_note","实验说明与受控条件","","比较模型时记录固定的 Prompt、工具和预算；比较工作流时记录固定的模型。")+

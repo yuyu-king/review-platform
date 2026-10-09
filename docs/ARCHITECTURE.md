@@ -22,7 +22,7 @@ Web workbench / local HTTP API
 | Sample / 当前候选列表 | Dataset | 可编辑，带乐观修订检查 |
 | AnnotationRevision | Dataset | 追加，不可覆盖 |
 | DatasetVersion | Dataset | 不可覆盖 |
-| ReviewerVersion | Review | 不可覆盖 |
+| Reviewer 接入（兼容存储名 ReviewerVersion） | Review | 原位修改；删除后隐藏，历史任务保留配置快照 |
 | ReviewRun | Review | 运行状态更新；产物与版本关联 |
 | Experiment | Evaluation | 配置固定，进度和运行引用更新 |
 | EvaluationRun | Evaluation | 不可覆盖，人工裁决和重新评分创建新记录 |
@@ -53,7 +53,7 @@ AI 输出不直接变为参考答案。人工能够新增问题。驳回和存�
 
 ### 执行 Review
 
-ReviewRequest 引用 ChangeSpec、ReviewerVersion、用途与时间预算。每次运行有独立目录、截止时间、取消事件、原始输出与工具 trace。
+ReviewRequest 引用 ChangeSpec、模型接入、用途与时间预算，创建时保存 Reviewer 配置快照。运行期间修改接入不会改变任务配置。每次运行有独立目录、截止时间、取消事件、原始输出与工具 trace。
 
 运行状态为 queued → running → succeeded / failed / timed_out / cancelled。服务重启时把遗留 queued/running 标记 interrupted，重试创建新的 ReviewRun。
 
@@ -61,7 +61,7 @@ API 使用固定快照的只读工具；CLI 使用独立输入目录和原生权
 
 ### 执行评测
 
-Experiment 固定 DatasetVersion 与 ReviewerVersion 列表、重复次数和 Judge 选择，生成运行矩阵。成功的 ReviewRun 才产生 EvaluationRun，执行错误单独记录。
+Experiment 固定 DatasetVersion 与模型接入列表、重复次数和 Judge 选择，生成运行矩阵。实验执行期间引用的接入暂不可修改或删除。成功的 ReviewRun 才产生 EvaluationRun，执行错误单独记录。
 
 匹配使用一对一规则。人工裁决产生 parent_evaluation_id 修订链；修改 Judge 生成另一份评分，原始 ReviewRun 不变。新发现回流只生成 pending Candidate，不改旧 DatasetVersion。
 
@@ -81,7 +81,9 @@ Experiment 固定 DatasetVersion 与 ReviewerVersion 列表、重复次数和 Ju
 | GET | /api/changes/:id/file | 读取快照源码 |
 | POST | /api/datasets | 发布冻结版本 |
 | GET | /api/datasets/:id/export | 导出清单 |
-| POST | /api/reviewers | 新建 ReviewerVersion |
+| POST | /api/reviewers | 新建模型接入 |
+| POST | /api/reviewers/:id/update | 原位修改接入 |
+| POST | /api/reviewers/:id/delete | 删除接入，保留历史记录 |
 | POST | /api/runs | 创建异步 ReviewRun |
 | POST | /api/runs/:id/cancel | 请求取消 |
 | POST | /api/runs/:id/retry | 创建重试运行 |

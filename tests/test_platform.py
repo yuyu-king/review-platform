@@ -151,12 +151,54 @@ class DatasetTests(Fixture):
             self.p.datasets.annotate(self.sample["id"], {
                 "finding": RAW, "reason": "stale", "expected_revision": 0})
 
-    def test_reviewer_versions_cannot_be_overwritten(self):
+    def test_reviewer_edit_updates_same_record(self):
         reviewer = self.api_reviewer()
-        with self.assertRaises(DomainError):
-            self.p.store.put("reviewer_versions", reviewer)
+        updated = self.p.reviews.update_reviewer(reviewer["id"], {**reviewer["config"], "model": "edited"})
+        self.assertEqual(updated["id"], reviewer["id"])
+        self.assertEqual(updated["config"]["model"], "edited")
+        self.assertNotEqual(updated["config_hash"], reviewer["config_hash"])
         with self.assertRaises(DomainError):
             self.api_reviewer(api_key_env="sk-proj-this-is-not-an-env-name")
+
+    def test_queued_run_keeps_configuration_after_edit_and_delete(self):
+        reviewer = self.api_reviewer()
+        run = self.p.reviews.create_run({"change_id": self.change["id"], "reviewer_version_id": reviewer["id"]}, submit=False)
+        self.p.reviews.update_reviewer(reviewer["id"], {**reviewer["config"], "model": "changed-model"})
+        self.p.reviews.delete_reviewer(reviewer["id"])
+        with patch("reviewlab.review_engine.run_api", return_value={"raw": RESULT, "usage": {}}) as call:
+            result = self.p.reviews.perform(run["id"])
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(call.call_args.args[0]["model"], "test-model")
+        self.assertEqual(result["reviewer_config_hash"], reviewer["config_hash"])
+        with self.assertRaises(DomainError):
+            self.p.reviews.create_run({"change_id": self.change["id"], "reviewer_version_id": reviewer["id"]}, submit=False)
+        with self.assertRaises(DomainError):
+            self.p.reviews.update_reviewer(reviewer["id"], reviewer["config"])
+
+    def test_edit_preserves_legacy_run_configuration(self):
+        reviewer = self.api_reviewer()
+        run = self.p.reviews.create_run({"change_id": self.change["id"], "reviewer_version_id": reviewer["id"]}, submit=False)
+        run.pop("reviewer_snapshot")
+        self.p.store.put("runs", run)
+        self.p.reviews.update_reviewer(reviewer["id"], {**reviewer["config"], "name": "Renamed"})
+        legacy = self.p.store.get("runs", run["id"])
+        self.assertEqual(legacy["reviewer_snapshot"]["config"], reviewer["config"])
+
+    def test_invalid_edit_does_not_change_configuration(self):
+        reviewer = self.api_reviewer()
+        with self.assertRaises(DomainError):
+            self.p.reviews.update_reviewer(reviewer["id"], {**reviewer["config"], "model": ""})
+        self.assertEqual(self.p.store.get("reviewer_versions", reviewer["id"]), reviewer)
+
+    def test_active_experiment_prevents_mid_experiment_configuration_changes(self):
+        reviewer = self.api_reviewer()
+        self.p.store.put("experiments", {"id": "active", "status": "running", "reviewer_version_ids": [reviewer["id"]]})
+        with self.assertRaises(DomainError):
+            self.p.reviews.update_reviewer(reviewer["id"], reviewer["config"])
+        with self.assertRaises(DomainError):
+            self.p.reviews.delete_reviewer(reviewer["id"])
+        self.p.store.update("experiments", "active", {"status": "completed"})
+        self.assertTrue(self.p.reviews.delete_reviewer(reviewer["id"])["deleted_at"])
 
     def test_zero_reference_sample_is_explicit(self):
         self.p.datasets.mark_reviewed(self.sample["id"], {

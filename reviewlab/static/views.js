@@ -1,3 +1,4 @@
+import {renderDiff} from "./diff-view.js";
 import {h, percent, time, short, find, labels, badge, button} from "./api.js";
 const active = x => ["queued","running"].includes(x.status);
 const b = (action,label,id="",style="secondary") => button(action,label,id ? 'data-id="'+h(id)+'"' : "",style);
@@ -13,7 +14,7 @@ const meta = change => '<div class="detail-meta"><span>'+h(change.repository_nam
 function runTable(data,runs) {
   if (!runs.length) return empty("还没有 Review 运行","选择一个代码变更和 Reviewer 开始审查。","new-run","创建 Review");
   return table(["Reviewer / 任务","代码变更","用途","状态","发现","创建时间"],runs.map(run=>{
-    const reviewer=find(data,"reviewer_versions",run.reviewer_version_id);
+    const reviewer=run.reviewer_snapshot||find(data,"reviewer_versions",run.reviewer_version_id);
     const change=find(data,"changes",run.change_id);
     return navigateRow("run/"+run.id,[titleCell(reviewer?.config.name||run.reviewer_version_id,short(run.id)),
       h(change?.title||run.change_id),badge(run.purpose),badge(run.status),run.status==="succeeded"?run.findings.length:"—",time(run.created_at)]);
@@ -53,12 +54,8 @@ function codePane(state,change) {
     lines=content.map((line,i)=>'<div class="code-line"><span class="line-number">'+(source.start_line+i)+'</span><span class="line-text">'+h(line)+'</span></div>').join("");
     caption=source.path+" · "+(labels[source.side]||source.side)+" · "+source.total_lines+" 行";
   } else {
-    const content=change.diff.split("\n"); count=content.length;
-    lines=content.slice(0,3000).map((line,i)=>{
-      const kind=line.startsWith("+")&&!line.startsWith("+++")?"addition":line.startsWith("-")&&!line.startsWith("---")?"deletion":line.startsWith("@@")?"hunk":"";
-      return '<div class="code-line '+kind+'"><span class="line-number">'+(i+1)+'</span><span class="line-text">'+h(line)+'</span></div>';
-    }).join("");
-    caption="Diff · "+content.length+" 行"+(content.length>3000?" · 当前显示前 3000 行，请切换文件查看完整源码":"");
+    const diff=renderDiff(change,state.diffPath);
+    lines=diff.html;caption=diff.caption;
   }
   const side=source?.side||"head";
   const paths=state.files||change.changed_files;
@@ -66,7 +63,7 @@ function codePane(state,change) {
     '<div class="code-toolbar">'+b("show-diff","Diff",change.id,"small")+
     '<select aria-label="代码版本" id="source-side"><option value="head" '+(side==="head"?"selected":"")+'>Head · 变更后</option><option value="base" '+(side==="base"?"selected":"")+'>Base · 变更前</option></select>'+
     '<select aria-label="选择源码文件" id="source-file"><option value="">浏览仓库文件…</option>'+paths.map(p=>'<option value="'+h(p)+'" '+(source?.path===p?"selected":"")+'>'+h(p)+'</option>').join("")+'</select></div>'+
-    '<div class="code-view" id="code-view">'+(lines||'<div class="empty">该范围没有代码差异</div>')+'</div>'+
+    (source?'<div class="code-view" id="code-view">'+lines+'</div>':lines)+
     '<footer class="code-caption"><span>'+h(caption)+'</span>'+(source?'<div class="actions">'+(source.start_line>1?b("source-prev","上一段","","small"):"")+(source.start_line+count<=source.total_lines?b("source-next","下一段","","small"):"")+'</div>':"")+'</footer></section>';
 }
 function findingCard(f,extra="",index=1) {
@@ -85,14 +82,14 @@ export function sample(state) {
 }
 export function reviews(state) {
   const d=state.data;
-  return heading("REVIEW ENGINE","Review","选择固定代码变更与 Reviewer 版本，记录每次执行的完整结果。",b("score-run","评测已有结果")+b("new-run","+ 创建 Review","","primary"))+
+  return heading("REVIEW ENGINE","Review","选择代码变更与模型接入，记录每次执行的完整结果。",b("score-run","评测已有结果")+b("new-run","+ 创建 Review","","primary"))+
     panel("所有运行",d.runs.length+" RUNS",runTable(d,d.runs))+
     panel("评分记录","APPEND-ONLY EVALUATIONS",d.evaluations.length?table(["评分 / Reviewer","参考集 Recall","裁决后 Precision","待裁决","修订","创建时间"],d.evaluations.map(e=>navigateRow("evaluation/"+e.id,[titleCell(find(d,"reviewer_versions",e.reviewer_version_id)?.config.name||"Reviewer",short(e.id)),percent(e.metrics.recall),percent(e.metrics.precision),e.metrics.unresolved,e.parent_evaluation_id?"人工修订":e.rescored_from?"重新评分":"初次评分",time(e.created_at)])).join("")):empty("还没有评分记录","成功执行 Review 后，选择对应的冻结数据集进行评分。"));
 }
 export function run(state) {
   const d=state.data,r=find(d,"runs",state.route[1]);
   if (!r||!state.change) return empty("运行不存在","返回 Review 工作区重新选择。");
-  const reviewer=find(d,"reviewer_versions",r.reviewer_version_id), c=state.change;
+  const reviewer=r.reviewer_snapshot||find(d,"reviewer_versions",r.reviewer_version_id), c=state.change;
   const actions=active(r)?b("cancel-run","取消运行",r.id):b("retry-run","创建重试",r.id)+(r.status==="succeeded"?b("score-run","评测此结果",r.id,"primary"):"");
   const artifacts=state.artifacts||{};
   return '<a class="back-link" href="#/reviews">← Review</a>'+heading("REVIEW RUN",reviewer?.config.name||"Reviewer",short(r.id)+" · "+labels[r.purpose],actions)+
@@ -105,13 +102,13 @@ export function run(state) {
     '</section></div>'+panel("运行产物","RAW OUTPUT & TRACE",Object.keys(artifacts).length?Object.entries(artifacts).map(([name,value])=>'<details class="panel-body"><summary>'+h(name)+'</summary><pre class="log">'+h(value)+'</pre></details>').join(""):'<div class="panel-body muted-note">尚无运行产物。</div>');
 }
 export function reviewers(state) {
-  return heading("PROVIDERS & REVIEWERS","模型与接入","API 与 CLI 使用统一结果格式。每次保存都会生成新的 Reviewer 版本。",b("new-reviewer","+ 新增接入","","primary"))+
+  return heading("PROVIDERS & REVIEWERS","模型与接入","管理 API 与 CLI 接入，支持直接修改和删除。",b("new-reviewer","+ 新增接入","","primary"))+
     '<div class="notice">支持 Codex CLI、Claude CLI 和 OpenAI Chat Completions 格式兼容 API。CLI 使用本机登录状态；API 密钥仅从服务端环境变量读取。</div>'+
-    '<div class="reviewer-grid">'+state.data.reviewer_versions.map(r=>{
+    '<div class="reviewer-grid">'+state.data.reviewer_versions.filter(r=>!r.deleted_at).map(r=>{
       const c=r.config;
       return '<article class="reviewer-card"><div class="provider-mark">'+(c.kind==="codex_cli"?"C":c.kind==="claude_cli"?"A":"↗")+'</div><h3>'+h(c.name)+'</h3><span class="cell-note">'+h(labels[c.kind])+' · '+h(short(r.id))+'</span>'+
       '<dl class="reviewer-details"><dt>模型</dt><dd>'+h(c.model||"CLI 默认模型")+'</dd><dt>上下文</dt><dd>'+h(c.kind==="openai_compatible"?(c.use_tools?"Diff + 仓库工具":"Diff"):"只读源码快照")+'</dd><dt>时间预算</dt><dd>'+c.timeout_seconds+' 秒</dd><dt>配置指纹</dt><dd class="mono">'+h(r.config_hash.slice(0,10))+'</dd>'+(c.kind==="openai_compatible"?'<dt>API 地址</dt><dd>'+h(c.base_url)+'</dd><dt>密钥变量</dt><dd>'+h(c.api_key_env||"无需鉴权")+'</dd>':"")+'</dl>'+
-      '<div class="reviewer-ready '+(r.availability.ready?"":"unready")+'">'+h(r.availability.detail)+'</div><div class="actions">'+b("edit-reviewer","创建修订版本",r.id,"small")+b("run-reviewer","运行",r.id,"small")+'</div></article>';
+      '<div class="reviewer-ready '+(r.availability.ready?"":"unready")+'">'+h(r.availability.detail)+'</div><div class="actions">'+b("edit-reviewer","修改",r.id,"small")+b("delete-reviewer","删除",r.id,"small")+b("run-reviewer","运行",r.id,"small")+'</div></article>';
     }).join("")+'</div>';
 }
 export function experiments(state) {

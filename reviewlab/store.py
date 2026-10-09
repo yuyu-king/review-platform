@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 from .domain import DomainError, now
 
-IMMUTABLE = {"dataset_versions", "evaluations", "annotation_revisions", "reviewer_versions", "changes"}
+IMMUTABLE = {"dataset_versions", "evaluations", "annotation_revisions", "changes"}
 
 class Store:
     def __init__(self, root):
