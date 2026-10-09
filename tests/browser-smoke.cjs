@@ -50,6 +50,13 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
     await main.getByRole("link",{name:"导出清单"}).waitFor();
     await page.locator('nav a[data-nav="reviewers"]').click();
     await click("+ 新增接入");
+    await dialog.locator('[name="kind"]').selectOption("claude_cli");
+    await dialog.getByRole("checkbox",{name:"Codeagent：跳过启动安全检查"}).waitFor();
+    await dialog.getByRole("checkbox",{name:"Codeagent：跳过启动安全检查"}).check();
+    await dialog.locator('[name="kind"]').selectOption("codex_cli");
+    assert.equal(await dialog.locator('[name="skip_safe_check"]').isVisible(),false);
+    assert.equal(await dialog.locator('[name="skip_safe_check"]').isDisabled(),true);
+    await dialog.locator('[name="kind"]').selectOption("openai_compatible");
     await dialog.locator('[name="name"]').fill("Local browser fixture API");
     await dialog.locator('[name="model"]').fill("local-fixture");
     await dialog.locator('[name="base_url"]').fill(fixture.api_url);

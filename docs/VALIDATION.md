@@ -64,3 +64,9 @@ API 测试连接本地确定性模拟网关；CLI 测试使用本地子进程，
 
 - 浏览器完整流程通过：直接修改名称和模型、记录 ID 和卡片数量不变、删除后刷新仍不可见、已删除接入不能被新任务选择、历史 Review 记录保留。
 - `python -m unittest tests.test_platform tests.test_commits -q`：38 项通过，覆盖配置校验、任务配置快照、旧任务兼容和实验执行期间配置保护。
+
+## 目录合并与 Codeagent 参数补充验证
+
+- `node --test tests/diff-view.test.mjs`：4 项通过，新增连续单分支目录合并、目录分叉及目录内文件边界检查。
+- `python -m unittest tests.test_codeagent tests.test_platform.ExecutionTests -q`：12 项通过。Codeagent 用例使用本地 CLI 替身，缺少参数时报告 `pass --skip-safe-check to silence this warning`，启用开关后启动成功；标准 Claude/Codex 默认不传该参数。
+- 真实 Codeagent 安装在另一台机器，本地模拟测试不代表该改造版完整兼容性已验证。

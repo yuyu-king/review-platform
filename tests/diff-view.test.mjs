@@ -44,3 +44,14 @@ const view=renderDiff({diff,changed_files:[]});
 assert.ok(!view.html.includes("<script>"));assert.ok(!view.html.includes("<img src=x>"));assert.ok(view.html.includes("&lt;img"));
 });
 test("empty diff has an empty state",()=>{assert.equal(parseDiff("").length,0);assert.ok(renderDiff({diff:"",changed_files:[]}).html.includes("没有代码差异"));});
+
+test("compact single-child directories and keep files and branching boundaries",()=>{
+const paths=["src/main/java/a.txt","lib/deep/one.txt","lib/other/two.txt","mixed/root.txt","mixed/sub/deep/three.txt"];
+const diff=paths.map(path=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`).join("");
+const view=renderDiff({diff,changed_files:paths});
+assert.ok(view.html.includes('>src/main/java/</summary>'));
+assert.ok(view.html.includes('>lib/</summary>'));
+assert.ok(view.html.includes('>mixed/</summary>'));
+assert.ok(view.html.includes('>sub/deep/</summary>'));
+assert.ok(view.html.includes('data-path="src/main/java/a.txt"'));
+});

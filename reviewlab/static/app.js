@@ -82,7 +82,8 @@ function openForm(type,context={}) {
 function toggleProvider() {
   const kind=form.querySelector('[name="kind"]')?.value;
   for(const section of dialog.querySelectorAll("[data-provider-section]")) {
-    const visible=(kind==="openai_compatible")===(section.dataset.providerSection==="api");
+    const sectionKind=section.dataset.providerSection;
+    const visible=sectionKind==="api"?kind==="openai_compatible":sectionKind==="claude"?kind==="claude_cli":kind!=="openai_compatible";
     section.hidden=!visible;
     for(const input of section.querySelectorAll("input,select,textarea"))input.disabled=!visible;
   }
@@ -199,7 +200,7 @@ form.addEventListener("submit",async event=>{
     if(type==="new-run"){result=await api("runs",payload);route="run/"+result.id;}
     if(type==="reviewer") {
       for(const key of ["timeout_seconds","max_output_tokens","max_rounds"])payload[key]=Number(payload[key]);
-      payload.use_tools=fd.has("use_tools");payload.json_mode=fd.has("json_mode");
+      payload.use_tools=fd.has("use_tools");payload.json_mode=fd.has("json_mode");payload.skip_safe_check=fd.has("skip_safe_check");
       result=await api(ctx.reviewer?"reviewers/"+ctx.reviewer.id+"/update":"reviewers",payload);route="reviewers";
     }
     if(type==="delete-reviewer"){result=await api("reviewers/"+ctx.reviewer.id+"/delete",{});route="reviewers";}

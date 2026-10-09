@@ -206,6 +206,8 @@ def cli_command(config, workspace, artifact):
                 "--permission-mode", "dontAsk", "--disable-slash-commands",
                 "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                 "--json-schema", json.dumps(FINDING_SCHEMA, separators=(",", ":"))]
+    if kind == "claude_cli" and config.get("skip_safe_check") is True:
+        args += ["--skip-safe-check"]
     if config.get("model"):
         args += ["--model", config["model"]]
     return base + args

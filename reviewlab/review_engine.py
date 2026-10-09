@@ -36,6 +36,7 @@ class ReviewEngine:
             "prompt": str(payload.get("prompt") or SYSTEM_PROMPT),
             "timeout_seconds": bounded_int(payload.get("timeout_seconds", 600), 10, 7200, "超时时间"),
             "executable": str(payload.get("executable", "")).strip(),
+            "skip_safe_check": kind == "claude_cli" and payload.get("skip_safe_check") is True,
             "use_tools": bool(payload.get("use_tools", True)),
             "json_mode": bool(payload.get("json_mode", False)),
             "max_rounds": bounded_int(payload.get("max_rounds", 12), 1, 50, "工具轮数"),

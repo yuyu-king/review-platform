@@ -62,6 +62,7 @@ export function formDefinition(type,ctx) {
       check("use_tools","启用仓库读取工具",c.use_tools!==false,"需网关支持 function/tool calling。关闭时只提供 Diff。")+
       check("json_mode","启用 JSON response_format",!!c.json_mode,"仅在模型支持 JSON mode 时开启。")+'</div>'+
       '<div data-provider-section="cli">'+field("executable","CLI 可执行文件路径",c.executable||"","text","可留空使用 PATH 中的 codex 或 claude；Windows 支持原生程序与常见 npm 安装。")+'</div>'+
+      '<div data-provider-section="claude">'+check("skip_safe_check","Codeagent：跳过启动安全检查",!!c.skip_safe_check,"仅当 CLI 明确提示需要 --skip-safe-check 时启用；会跳过该 CLI 的启动检查。")+'</div>'+
       grid(field("timeout_seconds","时间预算（秒）",c.timeout_seconds||600,"number"),field("max_output_tokens","API 最大输出 Token",c.max_output_tokens||4096,"number"))+
       '<details><summary>高级配置：Prompt、工具轮数、用量价格</summary>'+
       area("prompt","审查要求 / Prompt",c.prompt||"","留空使用内置审查要求。")+
