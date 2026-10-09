@@ -1,0 +1,142 @@
+"""Dataset curation owns labels and frozen releases, never Reviewer execution."""
+from __future__ import annotations
+import copy
+from .domain import DomainError, digest, fingerprint, normalize_finding, now, require, text, uid
+
+class DatasetEngine:
+    def __init__(self, store, repositories):
+        self.store, self.repositories = store, repositories
+
+    def import_sample(self, payload):
+        change = self.repositories.import_change(
+            payload.get("repository_path"), payload.get("base_commit"), payload.get("head_commit"),
+            payload.get("comparison_mode", "direct"), payload.get("title", ""))
+        self.store.put("changes", change)
+        return self.store.put("samples", {
+            "id": uid("sample"), "change_id": change["id"], "title": change["title"],
+            "status": "draft", "revision": 0, "candidates": [], "scope_note": "",
+            "coverage": "partial", "tags": [], "created_at": now()
+        })
+
+    def add_candidates(self, run):
+        with self.store.lock:
+            sample = next((s for s in self.store.list("samples") if s["change_id"] == run["change_id"]), None)
+            require(sample is not None, "标注样本不存在")
+            existing = {fingerprint(c["original_finding"]): c for c in sample["candidates"]}
+            added = 0
+            for finding in run["findings"]:
+                signature = fingerprint(finding)
+                if signature in existing:
+                    old = existing[signature]
+                    if run["id"] not in old["source_run_ids"]:
+                        old["source_run_ids"].append(run["id"])
+                    continue
+                item = {"id": uid("candidate"), "original_finding": copy.deepcopy(finding),
+                        "finding": copy.deepcopy(finding), "source": "ai",
+                        "source_run_ids": [run["id"]], "status": "pending", "reason": "",
+                        "revision_ids": []}
+                sample["candidates"].append(item)
+                existing[signature] = item
+                added += 1
+            if added:
+                sample["status"] = "draft"
+            sample["revision"] += 1
+            return self.store.put("samples", sample)
+
+    def annotate(self, sample_id, payload):
+        with self.store.lock:
+            sample = self.store.get("samples", sample_id)
+            if "expected_revision" in payload:
+                require(payload["expected_revision"] == sample["revision"],
+                        "样本已被其他操作更新，请刷新后重新提交")
+            candidate_id = payload.get("candidate_id")
+            status = payload.get("status", "confirmed")
+            require(status in ("confirmed", "rejected", "uncertain", "pending"), "标注状态不合法")
+            reason = text(payload.get("reason"), "裁决依据")
+            change = self.store.get("changes", sample["change_id"])
+            finding = self.repositories.validate_finding(change, normalize_finding(payload.get("finding", {})))
+            item = next((c for c in sample["candidates"] if c["id"] == candidate_id), None)
+            if candidate_id:
+                require(item is not None, "候选问题不存在")
+                finding["id"] = item["finding"]["id"]
+            else:
+                item = {"id": uid("candidate"), "original_finding": copy.deepcopy(finding),
+                        "source": "human", "source_run_ids": [], "revision_ids": []}
+                sample["candidates"].append(item)
+            revision = self.store.put("annotation_revisions", {
+                "id": uid("annotation"), "sample_id": sample_id, "candidate_id": item["id"],
+                "finding": copy.deepcopy(finding), "status": status, "reason": reason,
+                "actor": "local-user", "created_at": now()
+            })
+            item.update(finding=finding, status=status, reason=reason)
+            item["revision_ids"].append(revision["id"])
+            sample.update(status="draft", revision=sample["revision"]+1)
+            return self.store.put("samples", sample)
+
+    def mark_reviewed(self, sample_id, payload):
+        with self.store.lock:
+            sample = self.store.get("samples", sample_id)
+            require(not any(c["status"] == "pending" for c in sample["candidates"]),
+                    "仍有待处理的候选问题，请先确认、驳回或标记存疑")
+            coverage = payload.get("coverage", "partial")
+            require(coverage in ("partial", "reviewed_scope"), "覆盖程度不合法")
+            sample.update(status="reviewed", scope_note=text(payload.get("scope_note"), "审核范围说明"),
+                          coverage=coverage, reviewed_at=now(), revision=sample["revision"]+1)
+            return self.store.put("samples", sample)
+
+    def freeze(self, payload):
+        with self.store.lock:
+            name = text(payload.get("name"), "数据集名称", 200)
+            label = text(payload.get("version"), "版本号", 100)
+            selected = payload.get("sample_ids")
+            require(isinstance(selected, list) and selected and len(set(selected)) == len(selected),
+                    "请选择至少一个样本，且不能重复")
+            require(not any(v["name"] == name and v["version"] == label
+                            for v in self.store.list("dataset_versions")), "该名称和版本号已存在")
+            samples = []
+            for key in selected:
+                sample = self.store.get("samples", key)
+                require(sample["status"] == "reviewed", "冻结前所有样本都必须完成审核")
+                change = self.store.get("changes", sample["change_id"])
+                for side in ("base", "head"):
+                    meta = self.repositories.manifest(change["repository_id"], self.repositories.commit(change, side))
+                    require(meta["sha256"] == change["snapshots"][side]["sha256"], "代码快照校验失败")
+                samples.append({
+                    "sample_id": sample["id"], "change_id": sample["change_id"], "title": sample["title"],
+                    "annotation_revision": sample["revision"], "coverage": sample["coverage"],
+                    "scope_note": sample["scope_note"], "annotations": copy.deepcopy(sample["candidates"]),
+                    "references": [copy.deepcopy(c["finding"]) for c in sample["candidates"]
+                                   if c["status"] == "confirmed"]
+                })
+            value = {"id": uid("dataset"), "name": name, "version": label,
+                     "split": payload.get("split", "development"), "samples": samples,
+                     "description": str(payload.get("description", ""))[:10000], "created_at": now()}
+            require(value["split"] in ("development", "holdout"), "数据划分不合法")
+            value["content_hash"] = digest({"samples": samples, "split": value["split"]})
+            return self.store.put("dataset_versions", value)
+
+    def export_version(self, version_id):
+        version = self.store.get("dataset_versions", version_id)
+        return {**version, "schema_version": 1,
+                "changes": [self.store.get("changes", s["change_id"]) for s in version["samples"]]}
+
+    def propose(self, sample_id, payload):
+        with self.store.lock:
+            sample = self.store.get("samples", sample_id)
+            evaluation = self.store.get("evaluations", payload.get("evaluation_id"))
+            require(evaluation["change_id"] == sample["change_id"], "评分与样本的代码变更不一致")
+            row = next((r for r in evaluation["rows"] if r["finding_id"] == payload.get("finding_id")), None)
+            require(row is not None and row["decision"] == "novel_valid", "只有已裁决为有效新发现的问题可以送回数据集")
+            finding = next(f for f in evaluation["findings"] if f["id"] == row["finding_id"])
+            signature = fingerprint(finding)
+            require(not any(fingerprint(c["original_finding"]) == signature for c in sample["candidates"]),
+                    "该问题已在样本候选列表中")
+            sample["candidates"].append({
+                "id": uid("candidate"), "original_finding": copy.deepcopy(finding),
+                "finding": copy.deepcopy(finding), "source": "evaluation",
+                "source_run_ids": [evaluation["review_run_id"]],
+                "source_evaluation_id": evaluation["id"],
+                "status": "pending", "reason": "", "revision_ids": []
+            })
+            sample.update(status="draft", revision=sample["revision"]+1)
+            return self.store.put("samples", sample)

@@ -1,0 +1,237 @@
+import {api,connect,h,find} from "./api.js";
+import {renderPage} from "./views.js";
+import {formDefinition,evidenceFields} from "./forms.js";
+import {createCommitPicker} from "./commit-picker.js";
+
+const state={data:{samples:[],changes:[],dataset_versions:[],reviewer_versions:[],runs:[],evaluations:[],experiments:[]},
+  route:["overview"],change:null,files:[],filesSide:"head",source:null,artifacts:null,report:null};
+let modal=null,refreshing=false,refreshPending=false,toastTimer,sourceGeneration=0,commitPicker=null;
+const main=document.querySelector("#main"),dialog=document.querySelector("#dialog"),form=document.querySelector("#dialog-form");
+const routeKey=()=>location.hash.replace(/^#\/?/,"")||"overview";
+function toast(message,error=false) {
+  const target=document.querySelector("#toast");
+  target.textContent=message;
+  target.style.background=error?"#8d4941":"#244332";
+  target.classList.add("visible");
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>target.classList.remove("visible"),error?7000:3500);
+}
+function navigate(target) {location.hash="#/"+target;}
+function render() {
+  const oldScroll=document.querySelector("#code-view")?.scrollTop||0;
+  main.innerHTML=renderPage(state);
+  const viewer=document.querySelector("#code-view");
+  if(viewer) viewer.scrollTop=oldScroll;
+  const section={sample:"datasets",run:"reviews",evaluation:"reviews",experiment:"experiments"}[state.route[0]]||state.route[0];
+  for(const anchor of document.querySelectorAll("[data-nav]")) anchor.classList.toggle("active",anchor.dataset.nav===section);
+}
+async function loadDetail(key) {
+  const route=key.split("/");
+  let changeId;
+  if(route[0]==="sample") changeId=find(state.data,"samples",route[1])?.change_id;
+  if(route[0]==="run") changeId=find(state.data,"runs",route[1])?.change_id;
+  if(route[0]==="evaluation") changeId=find(state.data,"evaluations",route[1])?.change_id;
+  state.change=changeId?find(state.data,"changes",changeId):null;
+  if(changeId&&(!state.files.length||state.filesChangeId!==changeId)) {
+    const files=await api("changes/"+changeId+"/files?side=head");
+    if(routeKey()!==key)return;
+    state.files=files;state.filesChangeId=changeId;state.filesSide="head";
+  }
+  if(route[0]==="run") {
+    const artifacts=await api("runs/"+route[1]+"/artifacts");
+    if(routeKey()===key)state.artifacts=artifacts;
+  }
+  if(route[0]==="experiment") {
+    const report=await api("experiments/"+route[1]+"/report");
+    if(routeKey()===key)state.report=report;
+  }
+}
+async function refresh() {
+  if(refreshing){refreshPending=true;return;}
+  refreshing=true;
+  try {
+    state.data=await api("state");
+    const key=routeKey();
+    state.route=key.split("/");
+    await loadDetail(key);
+    if(routeKey()===key)render();
+    document.querySelector("#connection-status").textContent="本地服务已连接";
+  } catch(error) {
+    document.querySelector("#connection-status").textContent="服务连接异常";
+    toast(error.message,true);
+    if(!main.children.length) main.innerHTML='<div class="notice error">'+h(error.message)+'</div>';
+  } finally {refreshing=false;if(refreshPending){refreshPending=false;queueMicrotask(refresh);}}
+}
+function openForm(type,context={}) {
+  commitPicker?.dispose();commitPicker=null;
+  const ctx={state,...context};
+  const def=formDefinition(type,ctx);
+  modal={type,ctx};
+  document.querySelector("#dialog-title").textContent=def.title;
+  document.querySelector("#dialog-content").innerHTML=def.html;
+  document.querySelector("#dialog-submit").textContent=def.submit||"确认";
+  document.querySelector("#form-error").textContent="";
+  dialog.classList.toggle("wide",!!def.wide);
+  for(const input of dialog.querySelectorAll('input[name$="_price_per_million"]'))input.step="any";
+  for(const input of dialog.querySelectorAll('input[type="number"]'))input.min="0";
+  if(type==="reviewer")toggleProvider();
+  document.querySelector("#dialog-submit").disabled=false;
+  dialog.showModal();
+  if(type==="import-sample")commitPicker=createCommitPicker(form,document.querySelector("#dialog-submit"));
+}
+function toggleProvider() {
+  const kind=form.querySelector('[name="kind"]')?.value;
+  for(const section of dialog.querySelectorAll("[data-provider-section]")) {
+    const visible=(kind==="openai_compatible")===(section.dataset.providerSection==="api");
+    section.hidden=!visible;
+    for(const input of section.querySelectorAll("input,select,textarea"))input.disabled=!visible;
+  }
+}
+async function showSource(path,side="head",start=1) {
+  if(!state.change) return;
+  const id=state.change.id,generation=++sourceGeneration;
+  const result=await api("changes/"+id+"/file?path="+encodeURIComponent(path)+"&side="+side+"&start="+start+"&count=250");
+  const files=state.filesSide===side?state.files:await api("changes/"+id+"/files?side="+side);
+  if(generation!==sourceGeneration||state.change?.id!==id)return;
+  state.source=result;state.files=files;state.filesSide=side;render();
+  const viewer=document.querySelector("#code-view");
+  if(viewer)viewer.scrollTop=0;
+}
+function selectedSample() {
+  return find(state.data,"samples",state.route[1]);
+}
+async function action(target) {
+  const kind=target.dataset.action,id=target.dataset.id;
+  if(kind==="close-dialog"){dialog.close();return;}
+  if(kind==="navigate"){navigate(target.dataset.target);return;}
+  if(kind==="import-sample"||kind==="freeze-dataset"||kind==="new-experiment"){openForm(kind);return;}
+  if(kind==="new-reviewer"){openForm("reviewer");return;}
+  if(kind==="edit-reviewer"){openForm("reviewer",{reviewer:find(state.data,"reviewer_versions",id)});return;}
+  if(kind==="run-reviewer"){openForm("new-run",{reviewerId:id});return;}
+  if(kind==="new-run"){openForm("new-run");return;}
+  if(kind==="prelabel"){
+    const sample=find(state.data,"samples",id);openForm("new-run",{changeId:sample.change_id,purpose:"annotation"});return;
+  }
+  if(kind==="add-annotation"||kind==="edit-annotation") {
+    const sample=selectedSample(),candidate=kind==="edit-annotation"?sample.candidates.find(c=>c.id===id):null;
+    openForm("annotation",{sample,candidate,expectedRevision:sample.revision});return;
+  }
+  if(kind==="add-evidence") {
+    const list=document.querySelector("#evidence-list"),count=list.querySelectorAll("[data-evidence-index]").length;
+    if(count>=50)throw new Error("最多添加 50 条证据");
+    list.insertAdjacentHTML("beforeend",evidenceFields({},count));return;
+  }
+  if(kind==="mark-reviewed"){openForm(kind,{sample:find(state.data,"samples",id)});return;}
+  if(kind==="score-run"||kind==="rescore") {
+    const evaluation=kind==="rescore"?find(state.data,"evaluations",id):null;
+    const run=find(state.data,"runs",evaluation?.review_run_id||id);
+    openForm("score-run",{run,evaluation});return;
+  }
+  if(kind==="adjudicate"){
+    openForm("adjudicate",{evaluation:find(state.data,"evaluations",state.route[1]),findingId:id});return;
+  }
+  if(kind==="propose-finding") {
+    const evaluation=find(state.data,"evaluations",state.route[1]);
+    const sample=state.data.samples.find(s=>s.change_id===evaluation.change_id);
+    if(!sample)throw new Error("未找到该变更的可编辑样本");
+    await api("samples/"+sample.id+"/proposals",{evaluation_id:evaluation.id,finding_id:id});
+    toast("已送回数据集候选列表，审核后发布新版本");await refresh();return;
+  }
+  if(kind==="cancel-run"||kind==="retry-run") {
+    const result=await api("runs/"+id+"/"+(kind==="cancel-run"?"cancel":"retry"),{});
+    toast(kind==="cancel-run"?"已请求取消":"已创建新的重试运行");
+    if(kind==="retry-run")navigate("run/"+result.id);
+    await refresh();return;
+  }
+  if(kind==="cancel-experiment"){await api("experiments/"+id+"/cancel",{});toast("已请求取消实验");await refresh();return;}
+  if(kind==="show-diff"){sourceGeneration++;state.source=null;render();return;}
+  if(kind==="source-anchor"){await showSource(target.dataset.path,target.dataset.side,Math.max(1,Number(target.dataset.line)-8));return;}
+  if(kind==="source-next"&&state.source){await showSource(state.source.path,state.source.side,state.source.start_line+250);return;}
+  if(kind==="source-prev"&&state.source){await showSource(state.source.path,state.source.side,Math.max(1,state.source.start_line-250));return;}
+}
+document.addEventListener("click",event=>{
+  const target=event.target.closest("[data-action]");
+  if(!target)return;
+  event.preventDefault();
+  action(target).catch(error=>toast(error.message,true));
+});
+document.addEventListener("change",event=>{
+  const target=event.target;
+  if(target.name==="kind"){toggleProvider();return;}
+  if(target.id==="source-file"&&target.value) {
+    showSource(target.value,document.querySelector("#source-side").value).catch(error=>toast(error.message,true));
+  }
+  if(target.id==="source-side"&&state.change) {
+    const side=target.value;
+    api("changes/"+state.change.id+"/files?side="+side).then(files=>{
+      state.files=files;state.filesSide=side;state.source=null;render();
+      document.querySelector("#source-side").value=side;
+    }).catch(error=>toast(error.message,true));
+  }
+});
+form.addEventListener("submit",async event=>{
+  event.preventDefault();
+  const button=document.querySelector("#dialog-submit");
+  if(button.disabled||!modal)return;
+  button.disabled=true;
+  document.querySelector("#form-error").textContent="";
+  const {type,ctx}=modal,fd=new FormData(form),payload=Object.fromEntries(fd);
+  let result,route;
+  try {
+    if(type==="import-sample"){result=await api("samples",payload);route="sample/"+result.id;}
+    if(type==="freeze-dataset"){payload.sample_ids=fd.getAll("sample_ids");result=await api("datasets",payload);route="datasets";}
+    if(type==="annotation") {
+      payload.start_line=Number(payload.start_line);payload.end_line=Number(payload.end_line);
+      const evidence=[];
+      for(const row of form.querySelectorAll("[data-evidence-index]")) {
+        const i=row.dataset.evidenceIndex,path=fd.get("ep_"+i)?.trim();
+        if(path)evidence.push({path,side:fd.get("es_"+i),start_line:Number(fd.get("el_"+i)),reason:fd.get("er_"+i)});
+      }
+      result=await api("samples/"+ctx.sample.id+"/annotations",{
+        candidate_id:ctx.candidate?.id,expected_revision:ctx.expectedRevision,status:payload.status,reason:payload.reason,
+        finding:{path:payload.path,side:payload.side,start_line:payload.start_line,end_line:payload.end_line,
+          title:payload.title,description:payload.description,category:payload.category,severity:payload.severity,
+          context_level:payload.context_level,evidence}});
+    }
+    if(type==="mark-reviewed")result=await api("samples/"+ctx.sample.id+"/reviewed",payload);
+    if(type==="new-run"){result=await api("runs",payload);route="run/"+result.id;}
+    if(type==="reviewer") {
+      for(const key of ["timeout_seconds","max_output_tokens","max_rounds"])payload[key]=Number(payload[key]);
+      payload.use_tools=fd.has("use_tools");payload.json_mode=fd.has("json_mode");
+      if(ctx.reviewer)payload.parent_version_id=ctx.reviewer.id;
+      result=await api("reviewers",payload);route="reviewers";
+    }
+    if(type==="score-run"){
+      if(ctx.evaluation)payload.rescored_from=ctx.evaluation.id;
+      result=await api("evaluations",payload);route="evaluation/"+result.id;
+    }
+    if(type==="new-experiment"){
+      payload.reviewer_version_ids=fd.getAll("reviewer_version_ids");payload.repeats=Number(payload.repeats);
+      result=await api("experiments",payload);route="experiment/"+result.id;
+    }
+    if(type==="adjudicate"){
+      payload.finding_id=ctx.findingId;
+      result=await api("evaluations/"+ctx.evaluation.id+"/adjudicate",payload);route="evaluation/"+result.id;
+    }
+    dialog.close();modal=null;toast("已保存");
+    if(route)navigate(route);
+    await refresh();
+  } catch(error) {document.querySelector("#form-error").textContent=error.message;}
+  finally {button.disabled=false;}
+});
+dialog.addEventListener("close",()=>{commitPicker?.dispose();commitPicker=null;});
+dialog.addEventListener("click",event=>{if(event.target===dialog)dialog.close();});
+window.addEventListener("hashchange",()=>{
+  sourceGeneration++;state.source=null;state.files=[];state.filesChangeId=null;state.report=null;state.artifacts=null;
+  state.route=routeKey().split("/");
+  refresh();
+});
+setInterval(()=>{
+  const busy=state.data.runs.some(r=>["queued","running"].includes(r.status))||
+    state.data.experiments.some(e=>["queued","running"].includes(e.status));
+  if(busy)refresh();
+},2500);
+connect().then(refresh).catch(error=>{
+  main.innerHTML='<div class="notice error">无法连接本地服务：'+h(error.message)+'</div>';
+  document.querySelector("#connection-status").textContent="服务未连接";
+});

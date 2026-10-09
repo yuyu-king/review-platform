@@ -1,0 +1,12 @@
+.reviewlab/
+.verification/
+.env
+.env.*
+!.env.example
+*.log
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+build/
+*.egg-info/

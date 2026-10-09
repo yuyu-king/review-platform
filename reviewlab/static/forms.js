@@ -1,0 +1,97 @@
+import {h, find, labels, short} from "./api.js";
+export const field=(name,label,value="",type="text",note="")=>'<div class="field"><label for="f-'+h(name)+'">'+h(label)+'</label><input id="f-'+h(name)+'" name="'+h(name)+'" type="'+h(type)+'" value="'+h(value)+'">'+(note?'<small>'+h(note)+'</small>':"")+'</div>';
+export const area=(name,label,value="",note="")=>'<div class="field"><label for="f-'+h(name)+'">'+h(label)+'</label><textarea id="f-'+h(name)+'" name="'+h(name)+'">'+h(value)+'</textarea>'+(note?'<small>'+h(note)+'</small>':"")+'</div>';
+export const select=(name,label,options,value="")=>'<div class="field"><label for="f-'+h(name)+'">'+h(label)+'</label><select id="f-'+h(name)+'" name="'+h(name)+'">'+options.map(([val,title])=>'<option value="'+h(val)+'" '+(String(val)===String(value)?"selected":"")+'>'+h(title)+'</option>').join("")+'</select></div>';
+const check=(name,label,value=true,note="")=>'<label class="check"><input type="checkbox" name="'+h(name)+'" '+(value?"checked":"")+'><span>'+h(label)+(note?'<small>'+h(note)+'</small>':"")+'</span></label>';
+const grid=(a,b)=>'<div class="grid-two">'+a+b+'</div>';
+const note=value=>'<div class="form-note">'+h(value)+'</div>';
+const reviewerOptions=d=>d.reviewer_versions.map(r=>[r.id,r.config.name+" · "+(r.config.model||labels[r.config.kind])+" · "+short(r.id)]);
+const judgeOptions=d=>[["","保守规则匹配 + 人工裁决"],...d.reviewer_versions.filter(r=>r.config.kind==="openai_compatible").map(r=>[r.id,"语义 Judge："+r.config.name+" · "+short(r.id)])];
+export function evidenceFields(e={},i=0) {
+  return '<div class="evidence-fields" data-evidence-index="'+i+'">'+grid(field("ep_"+i,"证据文件路径",e.path||""),select("es_"+i,"版本侧",[["head","Head · 变更后"],["base","Base · 变更前"]],e.side||"head"))+
+    grid(field("el_"+i,"证据行",e.start_line||1,"number"),field("er_"+i,"证据说明",e.reason||""))+'</div>';
+}
+export function formDefinition(type,ctx) {
+  const d=ctx.state.data;
+  if (type==="import-sample") return {title:"导入代码变更",submit:"导入并保留快照",html:
+    note("只读取 Git 数据，不切换原仓库分支。代码快照会独立保存，之后不依赖原仓库路径。")+
+    field("title","样本名称","","text","可留空，自动使用仓库与 commit 范围命名。")+
+    field("repository_path","本地 Git 仓库路径","","text","例如 D:\\projects\\my-service")+
+    '<div class="commit-status-row"><span id="repository-status" class="muted-note" role="status">填写仓库路径后，自动读取提交记录。</span><button type="button" class="button small" data-commit-refresh>重新读取</button></div>'+
+    '<div id="commit-fields">'+grid(select("base_commit","Base commit · 变更前",[["","请先填写仓库路径"]]),select("head_commit","Head commit · 变更后",[["","请先填写仓库路径"]]))+'</div>'+
+    '<div class="commit-footer"><label class="commit-manual"><input type="checkbox" name="manual_commits">手动输入 commit / 引用</label><button type="button" class="button small" data-commit-more hidden>加载更早提交</button></div>'+
+    select("comparison_mode","比较方式",[["direct","直接比较两个提交"],["merge_base","从共同祖先比较（PR 语义）"]],"direct")};
+  if (type==="freeze-dataset") return {title:"冻结数据集版本",submit:"发布冻结版本",html:
+    note("发布后，该版本的样本和标注不能覆盖。以后修订标注，请发布新的版本。")+
+    grid(field("name","数据集名称","review-bench"),field("version","版本号","v1.0"))+
+    select("split","数据用途",[["development","开发集 · 用于调优"],["holdout","保留测试集 · 避免反复调优"]])+
+    area("description","版本说明")+'<div class="field-label">选择已审核样本</div><br>'+
+    (d.samples.filter(s=>s.status==="reviewed").map(s=>'<label class="check"><input type="checkbox" name="sample_ids" value="'+h(s.id)+'" checked><span>'+h(s.title)+'<small>'+s.candidates.filter(c=>c.status==="confirmed").length+' 条确认问题 · '+h(s.coverage==="partial"?"部分覆盖":"已审核声明范围")+'</small></span></label>').join("")||'<p class="muted-note">没有已审核样本。请先完成至少一个样本的人工审核。</p>')};
+  if (type==="annotation") {
+    const f=ctx.candidate?.finding||ctx.finding||{},e=f.evidence?.length?f.evidence:[{}];
+    return {title:ctx.candidate?"编辑与裁决候选问题":"补充人工发现",submit:"保存标注修订",wide:true,html:
+      field("title","问题标题",f.title||"")+
+      grid(select("category","问题类型",["correctness","security","performance","maintainability"].map(x=>[x,labels[x]]),f.category||"correctness"),select("severity","严重程度",["critical","high","medium","low"].map(x=>[x,labels[x]]),f.severity||"medium"))+
+      grid(field("path","代码文件路径",f.path||""),select("side","版本侧",[["head","Head · 变更后"],["base","Base · 变更前"]],f.side||"head"))+
+      grid(field("start_line","起始行",f.start_line||1,"number"),field("end_line","结束行",f.end_line||f.start_line||1,"number"))+
+      area("description","问题说明：触发条件与实际影响",f.description||"")+
+      select("context_level","发现所需上下文",[["diff","Diff · 修改片段"],["file","File · 完整文件"],["repo","Repo · 跨文件上下文"]],f.context_level||"repo")+
+      '<details '+(f.evidence?.length?"open":"")+'><summary>代码证据</summary><div id="evidence-list">'+e.map(evidenceFields).join("")+'</div><button type="button" class="button small" data-action="add-evidence">+ 添加证据</button></details>'+
+      grid(select("status","人工裁决",["confirmed","rejected","uncertain","pending"].map(x=>[x,labels[x]]),ctx.candidate?.status==="pending"?"confirmed":ctx.candidate?.status||"confirmed"),field("reason","裁决依据",ctx.candidate?.reason||""))};
+  }
+  if (type==="mark-reviewed") return {title:"完成样本审核",submit:"标记已审核",html:
+    note("审核完成不会宣称样本没有其他缺陷。存在存疑项时，它们会保留，但不会进入参考答案。")+
+    select("coverage","标注覆盖程度",[["partial","部分覆盖 · 仅审核已知问题"],["reviewed_scope","已主动检查声明的审核范围"]],ctx.sample.coverage)+
+    area("scope_note","审核范围与局限",ctx.sample.scope_note,"请说明检查了什么、是否主动补充遗漏，以及尚未验证的部分。")};
+  if (type==="new-run") return {title:ctx.purpose==="annotation"?"AI 预标注":"创建 Review",submit:"开始后台运行",html:
+    note("运行使用固定代码快照。AI 预标注的结果只会进入候选列表，仍需人工确认。")+
+    select("change_id","代码变更",d.changes.map(c=>[c.id,c.title]),ctx.changeId||"")+
+    select("reviewer_version_id","Reviewer 版本",reviewerOptions(d),ctx.reviewerId||"")+
+    select("purpose","用途",[["standalone","独立 Review"],["annotation","AI 预标注 → 数据集候选"]],ctx.purpose||"standalone")+
+    '<p class="muted-note">API / CLI 会实际调用已配置的模型；使用所选 Reviewer 的时间和输出预算。</p>'};
+  if (type==="reviewer") {
+    const c=ctx.reviewer?.config||{};
+    return {title:ctx.reviewer?"创建 Reviewer 修订版本":"新增模型接入",submit:"保存新版本",wide:true,html:
+      note("配置中只保存密钥的环境变量名称。密钥值请保存在服务端环境或新项目的 .env.local，配置界面不接收密钥。")+
+      grid(field("name","Reviewer 名称",c.name||""),select("kind","接入方式",[["openai_compatible","OpenAI 格式兼容 API"],["codex_cli","Codex CLI"],["claude_cli","Claude CLI"]],c.kind||"openai_compatible"))+
+      field("model","模型名称",c.model||"","text","API 填写网关支持的模型；CLI 可留空使用默认模型。")+
+      '<div data-provider-section="api">'+field("base_url","API Base URL",c.base_url||"","url","填写到 /v1，或完整的 /chat/completions 地址。")+
+      field("api_key_env","API 密钥环境变量名",c.api_key_env||"","text","例如 REVIEW_API_KEY；无需鉴权的本地服务可留空。")+
+      check("use_tools","启用仓库读取工具",c.use_tools!==false,"需网关支持 function/tool calling。关闭时只提供 Diff。")+
+      check("json_mode","启用 JSON response_format",!!c.json_mode,"仅在模型支持 JSON mode 时开启。")+'</div>'+
+      '<div data-provider-section="cli">'+field("executable","CLI 可执行文件路径",c.executable||"","text","可留空使用 PATH 中的 codex 或 claude；Windows 支持原生程序与常见 npm 安装。")+'</div>'+
+      grid(field("timeout_seconds","时间预算（秒）",c.timeout_seconds||600,"number"),field("max_output_tokens","API 最大输出 Token",c.max_output_tokens||4096,"number"))+
+      '<details><summary>高级配置：Prompt、工具轮数、用量价格</summary>'+
+      area("prompt","审查要求 / Prompt",c.prompt||"","留空使用内置审查要求；修改后会形成新版本。")+
+      grid(field("max_rounds","API 工具轮数",c.max_rounds||12,"number"),select("token_field","API 输出预算字段",[["max_tokens","max_tokens"],["max_completion_tokens","max_completion_tokens"]],c.token_field||"max_tokens"))+
+      grid(field("input_price_per_million","输入单价（美元 / 百万 Token）",c.input_price_per_million??"","number"),field("output_price_per_million","输出单价（美元 / 百万 Token）",c.output_price_per_million??"","number"))+
+      '<p class="muted-note">可不填写价格，此时成本显示为未知；CLI 提供成本时直接使用其报告值。</p></details>'};
+  }
+  if (type==="score-run") {
+    const run=ctx.run;
+    const versions=run?d.dataset_versions.filter(v=>v.samples.some(s=>s.change_id===run.change_id)):d.dataset_versions;
+    return {title:"评测已有审查结果",submit:"创建新评分",html:note("评分不会重新执行 Reviewer。重新选择 Judge 或规则会生成新的评分记录，原记录继续保留。")+
+      select("review_run_id","成功的 Review 运行",d.runs.filter(r=>r.status==="succeeded").map(r=>[r.id,(find(d,"reviewer_versions",r.reviewer_version_id)?.config.name||"Reviewer")+" · "+(find(d,"changes",r.change_id)?.title||"")+" · "+short(r.id)]),run?.id||"")+
+      select("dataset_version_id","冻结数据集",versions.map(v=>[v.id,v.name+" / "+v.version]),ctx.evaluation?.dataset_version_id||"")+
+      select("judge_reviewer_version_id","匹配方式",judgeOptions(d),ctx.evaluation?.judge?.reviewer_version_id||"")+
+      '<p class="muted-note">保守规则只自动匹配高度确定的问题；选择语义 Judge 会额外调用 API。未匹配项仍保留为待裁决。</p>'};
+  }
+  if (type==="new-experiment") return {title:"创建对比实验",submit:"开始实验",wide:true,html:
+    field("name","实验名称")+
+    select("dataset_version_id","冻结数据集",d.dataset_versions.map(v=>[v.id,v.name+" / "+v.version+" · "+v.samples.length+" 样本"]))+
+    '<div class="field-label">Reviewer 版本（可多选）</div><br>'+
+    d.reviewer_versions.map(r=>'<label class="check"><input name="reviewer_version_ids" type="checkbox" value="'+h(r.id)+'"><span>'+h(r.config.name)+'<small>'+h(r.config.model||labels[r.config.kind])+' · '+h(short(r.id))+'</small></span></label>').join("")+
+    grid(field("repeats","每个组合重复运行次数",1,"number"),select("comparison_type","实验目的",[["system","完整系统对比"],["controlled","受控变量实验"]]))+
+    select("judge_reviewer_version_id","匹配方式",judgeOptions(d))+
+    area("control_note","实验说明与受控条件","","比较模型时记录固定的 Prompt、工具和预算；比较工作流时记录固定的模型。")+
+    note("本操作会实际执行所有样本 × Reviewer × 重复次数的组合，可在报告页取消。")};
+  if (type==="adjudicate") {
+    const e=ctx.evaluation,row=e.rows.find(r=>r.finding_id===ctx.findingId);
+    return {title:"人工裁决 Review 结果",submit:"保存为新评分修订",html:
+      note("每条参考问题最多被命中一次。有效的新发现可以送回数据集，审核后纳入下一版，旧版本保持不变。")+
+      select("decision","裁决结果",["matched","confirmed_false","novel_valid","unresolved","out_of_scope","duplicate"].map(x=>[x,labels[x]]),row.decision)+
+      select("reference_id","匹配的参考问题（选择「命中」时必填）",[["","请选择"],...e.references.map(r=>[r.id,r.title+" · "+r.path+":"+r.start_line])],row.reference_id||"")+
+      area("reason","裁决理由",row.source==="human"?row.reason:"")};
+  }
+  throw new Error("未知表单："+type);
+}

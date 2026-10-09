@@ -1,0 +1,200 @@
+"""Reviewer versions and asynchronous, isolated review execution."""
+from __future__ import annotations
+import json
+import os
+import re
+import shutil
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from .adapters import Cancelled, SYSTEM_PROMPT, endpoint, run_api, run_cli
+from .domain import DomainError, bounded_int, digest, now, parse_findings, require, text, uid
+
+class ReviewEngine:
+    def __init__(self, store, repositories, datasets):
+        self.store, self.repositories, self.datasets = store, repositories, datasets
+        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="reviewlab")
+        self.events = {}
+        self.events_lock = threading.Lock()
+        self.artifacts = store.root / "runs"
+        self.artifacts.mkdir(exist_ok=True)
+
+    def seed_reviewers(self):
+        if self.store.list("reviewer_versions"):
+            return
+        self.create_reviewer({"name": "Codex CLI", "kind": "codex_cli"})
+        self.create_reviewer({"name": "Claude CLI", "kind": "claude_cli"})
+
+    def create_reviewer(self, payload):
+        kind = payload.get("kind")
+        require(kind in ("openai_compatible", "codex_cli", "claude_cli"), "接入类型不合法")
+        config = {
+            "name": text(payload.get("name"), "Reviewer 名称", 200), "kind": kind,
+            "model": str(payload.get("model", "")).strip(),
+            "prompt": str(payload.get("prompt") or SYSTEM_PROMPT),
+            "timeout_seconds": bounded_int(payload.get("timeout_seconds", 600), 10, 7200, "超时时间"),
+            "executable": str(payload.get("executable", "")).strip(),
+            "use_tools": bool(payload.get("use_tools", True)),
+            "json_mode": bool(payload.get("json_mode", False)),
+            "max_rounds": bounded_int(payload.get("max_rounds", 12), 1, 50, "工具轮数"),
+            "max_output_tokens": bounded_int(payload.get("max_output_tokens", 4096), 128, 65536, "输出预算"),
+            "token_field": payload.get("token_field", "max_tokens"),
+            "base_url": str(payload.get("base_url", "")).strip(),
+            "api_key_env": str(payload.get("api_key_env", "")).strip()
+        }
+        require(len(config["prompt"]) <= 30000, "审查 Prompt 过长")
+        require(config["token_field"] in ("max_tokens", "max_completion_tokens"), "Token 参数不合法")
+        require(not config["api_key_env"] or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", config["api_key_env"]),
+                "密钥字段必须填写环境变量名称，不能填写密钥本身")
+        require(not re.search(r"sk-(?:proj-)?[A-Za-z0-9_-]{12,}", json.dumps(config)), "配置中疑似含有密钥，请仅使用环境变量名称")
+        if kind == "openai_compatible":
+            require(config["model"], "API 接入需要指定模型")
+            endpoint(config["base_url"])
+        for field in ("input_price_per_million", "output_price_per_million"):
+            value = payload.get(field)
+            try:
+                config[field] = float(value) if value not in (None, "") else None
+            except (ValueError, TypeError):
+                raise DomainError("价格必须是数字")
+            require(config[field] is None or 0 <= config[field] <= 100000, "价格超出范围")
+        value = {"id": uid("reviewer"), "config": config, "config_hash": digest(config),
+                 "parent_version_id": payload.get("parent_version_id"), "created_at": now()}
+        if value["parent_version_id"]:
+            self.store.get("reviewer_versions", value["parent_version_id"])
+        return self.store.put("reviewer_versions", value)
+
+    def reviewer_status(self, reviewer):
+        config = reviewer["config"]
+        if config["kind"] == "openai_compatible":
+            key_name = config["api_key_env"]
+            ready = not key_name or bool(os.environ.get(key_name))
+            detail = "就绪" if ready else "缺少环境变量 " + key_name
+        else:
+            command = config["executable"] or ("codex" if config["kind"] == "codex_cli" else "claude")
+            ready = bool(shutil.which(command) or Path(command).is_file())
+            detail = "已找到 CLI；登录状态在执行时验证" if ready else "未找到 CLI 可执行文件"
+        return {**reviewer, "availability": {"ready": ready, "detail": detail}}
+
+    def event_for(self, key):
+        with self.events_lock:
+            if key not in self.events:
+                self.events[key] = threading.Event()
+            return self.events[key]
+
+    def create_run(self, payload, submit=True):
+        change = self.store.get("changes", payload.get("change_id"))
+        reviewer = self.store.get("reviewer_versions", payload.get("reviewer_version_id"))
+        purpose = payload.get("purpose", "standalone")
+        require(purpose in ("standalone", "annotation", "evaluation"), "运行用途不合法")
+        timeout = bounded_int(payload.get("timeout_seconds", reviewer["config"]["timeout_seconds"]),
+                              10, 7200, "超时时间")
+        value = self.store.put("runs", {
+            "id": uid("run"), "change_id": change["id"], "reviewer_version_id": reviewer["id"],
+            "reviewer_config_hash": reviewer["config_hash"], "purpose": purpose, "status": "queued",
+            "timeout_seconds": timeout, "findings": [], "summary": "", "usage": {}, "error": None,
+            "parent_run_id": payload.get("parent_run_id"), "experiment_id": payload.get("experiment_id"),
+            "created_at": now()
+        })
+        self.event_for(value["id"])
+        if submit:
+            self.pool.submit(self.perform, value["id"])
+        return value
+
+    def redact(self, value):
+        result = value
+        for key, secret in os.environ.items():
+            if len(secret) >= 10 and any(s in key.upper() for s in ("KEY", "TOKEN", "PASSWORD", "SECRET")):
+                result = result.replace(secret, "[REDACTED]")
+        return result
+
+    def perform(self, run_id, parent_event=None):
+        event = self.event_for(run_id)
+        run = self.store.get("runs", run_id)
+        started = time.monotonic()
+        artifact = self.artifacts / run_id
+        artifact.mkdir(exist_ok=True)
+        trace_path = artifact / "trace.jsonl"
+        deadline = started + run["timeout_seconds"]
+
+        def emit(item):
+            with trace_path.open("a", encoding="utf-8") as out:
+                out.write(self.redact(json.dumps({**item, "at": now()}, ensure_ascii=False)) + "\n")
+
+        class Combined:
+            def is_set(inner):
+                return event.is_set() or (parent_event is not None and parent_event.is_set())
+
+        try:
+            if Combined().is_set():
+                raise Cancelled()
+            self.store.update("runs", run_id, {"status": "running", "started_at": now()})
+            change = self.store.get("changes", run["change_id"])
+            reviewer = self.store.get("reviewer_versions", run["reviewer_version_id"])
+            config = reviewer["config"]
+            self.repositories.verify(change)
+            emit({"type": "start", "change_id": change["id"], "reviewer_version_id": reviewer["id"],
+                  "config_hash": reviewer["config_hash"]})
+            if config["kind"] == "openai_compatible":
+                result = run_api(config, change, self.repositories, Combined(), deadline, emit)
+            else:
+                with tempfile.TemporaryDirectory(prefix="input-", dir=artifact) as temporary:
+                    result = run_cli(config, change, self.repositories, Path(temporary),
+                                     artifact, Combined(), deadline, emit)
+            safe_raw = self.redact(result["raw"])
+            (artifact / "result.txt").write_text(safe_raw, encoding="utf-8")
+            findings, summary = parse_findings(safe_raw)
+            for finding in findings:
+                self.repositories.validate_finding(change, finding)
+            usage = result["usage"]
+            input_tokens = usage.get("prompt_tokens", usage.get("input_tokens", 0)) or 0
+            output_tokens = usage.get("completion_tokens", usage.get("output_tokens", 0)) or 0
+            cost = usage.get("reported_cost_usd")
+            if cost is None and config["input_price_per_million"] is not None and config["output_price_per_million"] is not None:
+                cost = (input_tokens * config["input_price_per_million"] +
+                        output_tokens * config["output_price_per_million"]) / 1000000
+            run = self.store.update("runs", run_id, {
+                "status": "succeeded", "findings": findings, "summary": summary, "usage": usage,
+                "input_tokens": input_tokens, "output_tokens": output_tokens, "cost_usd": cost
+            })
+            if run["purpose"] == "annotation":
+                self.datasets.add_candidates(run)
+        except Cancelled:
+            self.store.update("runs", run_id, {"status": "cancelled", "error": "运行已取消"})
+        except TimeoutError:
+            self.store.update("runs", run_id, {"status": "timed_out", "error": "运行超过时间预算"})
+        except Exception as exc:
+            message = self.redact(str(exc))[:3000]
+            emit({"type": "error", "error": message, "error_type": type(exc).__name__})
+            self.store.update("runs", run_id, {"status": "failed", "error": message})
+        finally:
+            self.store.update("runs", run_id, {"finished_at": now(),
+                                            "duration_seconds": round(time.monotonic()-started, 3)})
+            with self.events_lock:
+                self.events.pop(run_id, None)
+        return self.store.get("runs", run_id)
+
+    def cancel(self, run_id):
+        run = self.store.get("runs", run_id)
+        require(run["status"] in ("queued", "running"), "该运行已经结束")
+        self.event_for(run_id).set()
+        return self.store.update("runs", run_id, {"cancel_requested": True})
+
+    def artifacts_for(self, run_id):
+        self.store.get("runs", run_id)
+        root = self.artifacts / run_id
+        value = {}
+        for name in ("trace.jsonl", "result.txt", "stdout.log", "stderr.log"):
+            path = root / name
+            if path.is_file():
+                with path.open("rb") as source:
+                    raw = source.read(512000)
+                value[name] = self.redact(raw.decode("utf-8", "replace"))
+        return value
+
+    def close(self):
+        with self.events_lock:
+            for event in self.events.values():
+                event.set()
+        self.pool.shutdown(wait=True, cancel_futures=True)

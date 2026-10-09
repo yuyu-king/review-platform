@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Review Lab · 代码审查研发平台</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#/overview"><span class="brand-mark">R<span>·</span></span><span>Review Lab<small>CODE REVIEW WORKBENCH</small></span></a>
+    <div class="nav-label">工作空间</div>
+    <nav aria-label="主导航">
+      <a href="#/overview" data-nav="overview"><span class="nav-icon">◫</span>总览</a>
+      <a href="#/datasets" data-nav="datasets"><span class="nav-icon">▤</span>数据集<span class="nav-meta">01</span></a>
+      <a href="#/reviews" data-nav="reviews"><span class="nav-icon">⌘</span>Review<span class="nav-meta">02</span></a>
+      <a href="#/experiments" data-nav="experiments"><span class="nav-icon">⊞</span>实验与评测<span class="nav-meta">03</span></a>
+    </nav>
+    <div class="nav-label secondary-label">管理</div>
+    <nav aria-label="管理导航"><a href="#/reviewers" data-nav="reviewers"><span class="nav-icon">⇄</span>模型与接入</a></nav>
+    <div class="sidebar-footer"><span class="live-dot"></span><span id="connection-status">正在连接本地服务</span><small>LOCAL WORKSPACE · v0.1</small></div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar"><div><span class="workspace-label">WORKSPACE</span><span class="top-divider">/</span><span>本地研发工作台</span></div><div class="topbar-end"><span class="subtle">Dataset → Review → Evaluation</span><span class="local-pill">本地运行</span></div></header>
+    <main id="main" aria-live="polite"><div class="loading">正在载入工作空间…</div></main>
+  </div>
+  <dialog id="dialog"><form id="dialog-form"><header class="dialog-header"><div><span class="eyebrow">REVIEW LAB</span><h2 id="dialog-title"></h2></div><button type="button" class="icon-button" data-action="close-dialog" aria-label="关闭">×</button></header><div id="dialog-content"></div><div id="form-error" class="form-error" role="alert"></div><footer class="dialog-footer"><button type="button" class="button secondary" data-action="close-dialog">取消</button><button id="dialog-submit" type="submit" class="button primary">确认</button></footer></form></dialog>
+  <div id="toast" role="status"></div>
+</body>
+</html>
