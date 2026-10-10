@@ -70,3 +70,11 @@ API 测试连接本地确定性模拟网关；CLI 测试使用本地子进程，
 - `node --test tests/diff-view.test.mjs`：4 项通过，新增连续单分支目录合并、目录分叉及目录内文件边界检查。
 - `python -m unittest tests.test_codeagent tests.test_platform.ExecutionTests -q`：12 项通过。Codeagent 用例使用本地 CLI 替身，缺少参数时报告 `pass --skip-safe-check to silence this warning`，启用开关后启动成功；标准 Claude/Codex 默认不传该参数。
 - 真实 Codeagent 安装在另一台机器，本地模拟测试不代表该改造版完整兼容性已验证。
+
+## Codex CLI 快照访问修复
+
+- 修复前回归测试证实：源码读取被策略拒绝但输出空结果时，原适配器仍返回成功。
+- 新增只读快照 MCP 服务与路径约束，协议、分页、准确行号、搜索、越界及二进制拒绝均通过验证；CLI 继续使用只读沙箱。
+- 真实 Codex CLI 重跑同一份变更：`run_047996e2a5cc439e` 成功，5 次快照工具调用、3 次源码读取、1 条待人工核验的发现。模型连接经历超时重试后恢复，未修改模型配置。
+- 旧记录不覆盖；原 `run_ac7f575e19cc4347` 的受阻声明在界面显著提示。后续同类受阻空结果标为失败。
+- `python -m unittest tests.test_platform tests.test_commits tests.test_snapshot_mcp tests.test_codeagent -q`：45 项通过。浏览器验证了旧受阻警告与新源码读取证据显示。

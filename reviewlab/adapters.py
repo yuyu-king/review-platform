@@ -1,6 +1,7 @@
 """Provider adapters. No provider SDK, shell command interpolation, or stored API secrets."""
 from __future__ import annotations
 import json
+import sys
 import os
 import shutil
 import subprocess
@@ -199,7 +200,14 @@ def cli_command(config, workspace, artifact):
         args = ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral",
                 "--ignore-user-config", "--json", "--color", "never",
                 "--output-schema", str(artifact / "schema.json"),
-                "--output-last-message", str(artifact / "answer.json"), "-"]
+                "--output-last-message", str(artifact / "answer.json")]
+        settings={
+            "mcp_servers.reviewlab_snapshots.command":sys.executable,
+            "mcp_servers.reviewlab_snapshots.args":["-I","-X","utf8",str(Path(__file__).with_name("snapshot_mcp.py").resolve()),"--workspace",str(workspace.resolve()),"--audit",str((artifact/"snapshot-tools.jsonl").resolve())],
+            "mcp_servers.reviewlab_snapshots.required":True,
+            "mcp_servers.reviewlab_snapshots.enabled_tools":["snapshot_list","snapshot_read","snapshot_search"],
+        }
+        for key,value in settings.items():args += ["-c",key+"="+json.dumps(value)]
     else:
         args = ["--print", "--output-format", "json", "--no-session-persistence",
                 "--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob",
@@ -210,6 +218,7 @@ def cli_command(config, workspace, artifact):
         args += ["--skip-safe-check"]
     if config.get("model"):
         args += ["--model", config["model"]]
+    if kind == "codex_cli":args += ["-"]
     return base + args
 
 def terminate_tree(process):
@@ -234,6 +243,11 @@ def run_cli(config, change, repo, workspace, artifact, event, deadline, emit):
               "\n\nYour working directory contains base/ and head/ snapshots and change.diff. "
               "Read files only inside those two directories. Use no external sources or MCP tools. "
               "You cannot execute tests in this read-only review. Return only the JSON result.")
+    if config["kind"] == "codex_cli":
+        prompt += ("\nThe reviewlab_snapshots MCP server exposes snapshot_list, snapshot_read, and snapshot_search. "
+                   "Use these read-only tools for all repository context. They read base/head directly without shell execution. "
+                   "Do not use shell commands to read snapshots. Before finalizing, read the relevant changed source with snapshot_read. "
+                   "If snapshot tools fail, explicitly report that review could not be completed; do not claim no defects.")
     emit({"type": "cli_start", "kind": config["kind"], "model": config.get("model", "")})
     env = dict(os.environ)
     for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
@@ -262,10 +276,22 @@ def run_cli(config, change, repo, workspace, artifact, event, deadline, emit):
     emit({"type": "cli_output", "stdout": raw[:200000],
           "stderr": stderr_path.read_text(encoding="utf-8", errors="replace")[:30000]})
     usage = {}
+    context_access = None
     if config["kind"] == "codex_cli":
         answer = artifact / "answer.json"
         require(answer.is_file(), "Codex 未产生最终输出")
         content = answer.read_text(encoding="utf-8")
+        stderr = stderr_path.read_text(encoding="utf-8",errors="replace")
+        audit_path = artifact / "snapshot-tools.jsonl"
+        accesses = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()] if audit_path.is_file() else []
+        source_reads = sum(item.get("ok") and item.get("tool")=="snapshot_read" and item.get("returned_lines",0)>0 for item in accesses)
+        reported = json.loads(content)
+        blocked = ("blocked by policy" in stderr.lower() or
+                   "snapshot file reads were blocked" in str(reported.get("summary","")).lower())
+        require(not (blocked and not source_reads and not reported.get("findings")),
+                "代码快照读取被执行策略阻止，本次 Review 未完成；请检查 snapshot MCP 工具，不能将空结果视为没有缺陷")
+        context_access={"mode":"snapshot_mcp","source_read_calls":source_reads,"tool_calls":len(accesses)}
+        emit({"type":"snapshot_context",**context_access})
         for line in raw.splitlines():
             try:
                 item = json.loads(line)
@@ -285,4 +311,4 @@ def run_cli(config, change, repo, workspace, artifact, event, deadline, emit):
         usage = payload.get("usage", {})
         if "total_cost_usd" in payload:
             usage["reported_cost_usd"] = payload["total_cost_usd"]
-    return {"raw": content, "usage": usage}
+    return {"raw": content, "usage": usage, "context_access":context_access}

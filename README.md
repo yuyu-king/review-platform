@@ -139,3 +139,9 @@ CLI 实际参数同时以本机安装版本的 `--help` 为准。
 接入方式选择 Claude CLI，填写 `codeagent.exe` 的完整路径。如果 stderr 明确提示 `pass --skip-safe-check to silence this warning`，勾选 **Codeagent：跳过启动安全检查** 并保存，再创建新的运行。该开关仅给此接入传入 `--skip-safe-check`，默认关闭；CLI 的 Read/Grep/Glob 工具限制仍保留。实际改造版 CLI 需在安装机器上验证。
 
 Diff 目录树会合并无文件、无分叉的连续目录，例如 `src/main/java/`；含文件或多个子目录的位置保留层级。
+
+### Codex CLI 快照读取
+
+Codex CLI 通过每次运行独立的只读 MCP 服务列出、搜索和读取 `base/`、`head/` 快照，保留 `--sandbox read-only`。MCP 服务启动失败时必须停止运行；源码读取遇到策略阻止且只有空结果时，平台记录为失败，不把它当成没有缺陷。运行详情显示源码读取次数，`snapshot-tools.jsonl` 记录读取路径与范围计数，不记录答案或标注。
+
+配置方式参考 [OpenAI 官方 MCP 文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)。该服务只提供快照访问，不能执行命令、写文件或读取宿主机其他路径。

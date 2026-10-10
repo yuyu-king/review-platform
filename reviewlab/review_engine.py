@@ -193,7 +193,8 @@ class ReviewEngine:
                         output_tokens * config["output_price_per_million"]) / 1000000
             run = self.store.update("runs", run_id, {
                 "status": "succeeded", "findings": findings, "summary": summary, "usage": usage,
-                "input_tokens": input_tokens, "output_tokens": output_tokens, "cost_usd": cost
+                "input_tokens": input_tokens, "output_tokens": output_tokens, "cost_usd": cost,
+                "context_access": result.get("context_access")
             })
             if run["purpose"] == "annotation":
                 self.datasets.add_candidates(run)
@@ -222,7 +223,7 @@ class ReviewEngine:
         self.store.get("runs", run_id)
         root = self.artifacts / run_id
         value = {}
-        for name in ("trace.jsonl", "result.txt", "stdout.log", "stderr.log"):
+        for name in ("trace.jsonl", "result.txt", "stdout.log", "stderr.log", "snapshot-tools.jsonl"):
             path = root / name
             if path.is_file():
                 with path.open("rb") as source:
