@@ -12,7 +12,7 @@ Match only the same underlying root cause, trigger and consequence. Similar loca
 is insufficient. Different positions may describe the same defect. Use a one-to-one mapping.
 Do not invent IDs, force matches, or classify unmatched findings as false.
 Return JSON only: {"matches":[{"finding_id":"...","reference_id":"...","reason":"concise evidence"}]}.
-Omit uncertain matches."""
+Omit uncertain matches. Write each reason in Simplified Chinese; preserve IDs and code identifiers."""
 
 class EvaluationEngine:
     def __init__(self, store, reviews):

@@ -1,0 +1,25 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {formDefinition} from "../reviewlab/static/forms.js";
+const run={id:"r1",status:"succeeded",change_id:"c1",reviewer_version_id:"api"};
+const ctx=versions=>({run,state:{data:{runs:[run],changes:[{id:"c1",title:"test"}],dataset_versions:versions,
+reviewer_versions:[{id:"api",config:{kind:"openai_compatible",name:"deepseek"}},
+{id:"cli",config:{kind:"codex_cli",name:"Codex CLI"}},
+{id:"deleted",deleted_at:"today",config:{kind:"openai_compatible",name:"Archived"}}]}}});
+test("scoring requires a frozen version containing this change",()=>{
+ for(const versions of [[],[{id:"unrelated",samples:[{change_id:"c2"}]}]]) {
+  const form=formDefinition("score-run",ctx(versions));
+  assert.equal(form.disabled,true);
+  assert.match(form.html,/请先审核样本并冻结数据集/);
+ }
+ const form=formDefinition("score-run",ctx([{id:"v1",name:"bench",version:"1",samples:[{change_id:"c1"}]}]));
+ assert.equal(form.disabled,false);
+ assert.match(form.html,/value="v1"/);
+});
+test("Judge options contain only active API integrations and explain unmatched findings",()=>{
+ const form=formDefinition("score-run",ctx([]));
+ const options=form.html.split('name="judge_reviewer_version_id"')[1];
+ assert.match(options,/deepseek/);
+ assert.doesNotMatch(options,/Codex CLI|Archived/);
+ assert.match(options,/未匹配不代表误报/);
+});

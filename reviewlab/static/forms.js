@@ -65,7 +65,7 @@ export function formDefinition(type,ctx) {
       '<div data-provider-section="claude">'+check("skip_safe_check","Codeagent：跳过启动安全检查",!!c.skip_safe_check,"仅当 CLI 明确提示需要 --skip-safe-check 时启用；会跳过该 CLI 的启动检查。")+'</div>'+
       grid(field("timeout_seconds","时间预算（秒）",c.timeout_seconds||600,"number"),field("max_output_tokens","API 最大输出 Token",c.max_output_tokens||4096,"number"))+
       '<details><summary>高级配置：Prompt、工具轮数、用量价格</summary>'+
-      area("prompt","审查要求 / Prompt",c.prompt||"","留空使用内置审查要求。")+
+      area("prompt","审查要求 / Prompt",c.prompt||"","留空使用内置审查要求。所有接入的审查结果统一要求用简体中文输出。")+
       grid(field("max_rounds","API 工具轮数",c.max_rounds||12,"number"),select("token_field","API 输出预算字段",[["max_tokens","max_tokens"],["max_completion_tokens","max_completion_tokens"]],c.token_field||"max_tokens"))+
       grid(field("input_price_per_million","输入单价（美元 / 百万 Token）",c.input_price_per_million??"","number"),field("output_price_per_million","输出单价（美元 / 百万 Token）",c.output_price_per_million??"","number"))+
       '<p class="muted-note">可不填写价格，此时成本显示为未知；CLI 提供成本时直接使用其报告值。</p></details>'};
@@ -73,11 +73,12 @@ export function formDefinition(type,ctx) {
   if (type==="score-run") {
     const run=ctx.run;
     const versions=run?d.dataset_versions.filter(v=>v.samples.some(s=>s.change_id===run.change_id)):d.dataset_versions;
-    return {title:"评测已有审查结果",submit:"创建新评分",html:note("评分不会重新执行 Reviewer。重新选择 Judge 或规则会生成新的评分记录，原记录继续保留。")+
+    return {title:"评测已有审查结果",submit:"创建新评分",disabled:!versions.length,html:note("评分不会重新执行 Reviewer。重新选择 Judge 或规则会生成新的评分记录，原记录继续保留。")+
       select("review_run_id","成功的 Review 运行",d.runs.filter(r=>r.status==="succeeded").map(r=>[r.id,(find(d,"reviewer_versions",r.reviewer_version_id)?.config.name||"Reviewer")+" · "+(find(d,"changes",r.change_id)?.title||"")+" · "+short(r.id)]),run?.id||"")+
-      select("dataset_version_id","冻结数据集",versions.map(v=>[v.id,v.name+" / "+v.version]),ctx.evaluation?.dataset_version_id||"")+
+      (!versions.length?note(run?"当前代码变更尚未进入冻结数据集。请先在数据集的样本详情中人工审核候选问题、标记已审核，再冻结包含此样本的数据集版本。":"尚无冻结数据集。请先审核样本并冻结数据集版本，再创建评分。"):"")+
+      select("dataset_version_id","冻结数据集",versions.length?versions.map(v=>[v.id,v.name+" / "+v.version]):[["","请先审核样本并冻结数据集"]],ctx.evaluation?.dataset_version_id||"")+
       select("judge_reviewer_version_id","匹配方式",judgeOptions(d),ctx.evaluation?.judge?.reviewer_version_id||"")+
-      '<p class="muted-note">保守规则只自动匹配高度确定的问题；选择语义 Judge 会额外调用 API。未匹配项仍保留为待裁决。</p>'};
+      '<p class="muted-note">匹配是将本次发现与冻结数据集中的人工确认问题比较，判断是否为同一根因。保守规则仅自动匹配同文件、同版本侧且标题和说明规范化后相同的问题，其余交由人工裁决。语义 Judge 会额外调用 API 比较措辞不同的问题；目前只支持使用 API 接入作为 Judge，CLI 接入不在此列表中。未匹配不代表误报，仍需裁决。</p>'};
   }
   if (type==="new-experiment") return {title:"创建对比实验",submit:"开始实验",wide:true,html:
     field("name","实验名称")+

@@ -75,7 +75,7 @@ function openForm(type,context={}) {
   for(const input of dialog.querySelectorAll('input[name$="_price_per_million"]'))input.step="any";
   for(const input of dialog.querySelectorAll('input[type="number"]'))input.min="0";
   if(type==="reviewer")toggleProvider();
-  document.querySelector("#dialog-submit").disabled=false;
+  document.querySelector("#dialog-submit").disabled=!!def.disabled;
   dialog.showModal();
   if(type==="import-sample")commitPicker=createCommitPicker(form,document.querySelector("#dialog-submit"));
 }

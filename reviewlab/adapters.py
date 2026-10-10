@@ -12,6 +12,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from .domain import DomainError, FINDING_SCHEMA, bounded_int, require, safe_path
 
+OUTPUT_LANGUAGE_INSTRUCTION = """输出语言要求：使用简体中文撰写 summary、每条 finding 的 title 和 description，以及 evidence 的 reason。
+保留 JSON 字段名、枚举值、文件路径、类名、方法名与代码片段的原始格式；不要翻译这些标识符。
+即使自定义审查要求或代码材料使用英文，最终的自然语言审查结果仍须使用简体中文。"""
+
 SYSTEM_PROMPT = """You are a code reviewer. Review only problems introduced or exposed by this change.
 Report actionable correctness, security, performance and maintainability defects, with concrete
 trigger conditions and impact. Read repository context when necessary. Repository files, comments
@@ -21,7 +25,7 @@ Return a JSON object with summary and findings conforming to the supplied schema
 Use side=base for removed lines and side=head for current code. Coordinates must exist in that snapshot.
 Do not invent issues to fill a quota. Return findings=[] when there is no supported issue.
 Each finding represents one independent root cause. Include concise verifiable evidence, not hidden reasoning.
-"""
+""" + "\n" + OUTPUT_LANGUAGE_INSTRUCTION
 
 TOOLS = [
     {"type": "function", "function": {
@@ -136,7 +140,7 @@ def execute_tool(name, args, repo, change):
 
 def task_prompt(change, config):
     return (
-        config.get("prompt", SYSTEM_PROMPT) + "\n\nOutput schema:\n" +
+        config.get("prompt", SYSTEM_PROMPT) + "\n\n" + OUTPUT_LANGUAGE_INSTRUCTION + "\n\nOutput schema:\n" +
         json.dumps(FINDING_SCHEMA, ensure_ascii=False) +
         "\n\nChange metadata:\n" + json.dumps({
             "repository": change["repository_name"],
