@@ -90,12 +90,18 @@ export function run(state) {
   const d=state.data,r=find(d,"runs",state.route[1]);
   if (!r||!state.change) return empty("运行不存在","返回 Review 工作区重新选择。");
   const reviewer=r.reviewer_snapshot||find(d,"reviewer_versions",r.reviewer_version_id), c=state.change;
-  const actions=active(r)?b("cancel-run","取消运行",r.id):b("retry-run","创建重试",r.id)+(r.status==="succeeded"?b("score-run","评测此结果",r.id,"primary"):"");
+  const annotationSample=r.purpose==="annotation"?d.samples.find(s=>s.change_id===r.change_id):null;
+  const annotationCandidates=annotationSample?.candidates.filter(item=>item.source_run_ids?.includes(r.id))||[];
+  const completedAction=r.status!=="succeeded"?"":r.purpose==="annotation"?
+    (annotationSample?'<a class="button primary" href="#/sample/'+h(annotationSample.id)+'">审核预标注</a>':""):
+    b("score-run","评测此结果",r.id,"primary");
+  const actions=active(r)?b("cancel-run","取消运行",r.id):b("retry-run","创建重试",r.id)+completedAction;
   const artifacts=state.artifacts||{};
   return '<a class="back-link" href="#/reviews">← Review</a>'+heading("REVIEW RUN",reviewer?.config.name||"Reviewer",short(r.id)+" · "+labels[r.purpose],actions)+
     meta(c)+'<div class="detail-meta">'+badge(r.status)+'<span>耗时 '+h(r.duration_seconds==null?"—":r.duration_seconds+"s")+'</span><span>Token '+((r.input_tokens||0)+(r.output_tokens||0))+'</span><span>成本 '+(r.cost_usd==null?"未提供":"$"+r.cost_usd.toFixed(5))+'</span></div>'+
     (r.error?'<div class="notice error" style="margin-top:18px">'+h(r.error)+'</div>':"")+
     (active(r)?'<div class="notice" style="margin-top:18px">运行在后台执行，结果会自动刷新。可以离开此页面继续其他工作。</div>':"")+
+    (r.purpose==="annotation"&&r.status==="succeeded"?'<div class="notice" style="margin-top:18px">AI 预标注已完成。'+(annotationSample?'本次结果关联 '+annotationCandidates.length+' 条样本候选问题（相同结果会合并）。请点击「审核预标注」逐条确认、驳回或标记存疑；AI 候选不会自动成为参考答案。':'未找到关联样本，请返回数据集检查。')+'</div>':"")+
     '<div class="split" style="margin-top:22px">'+codePane(state,c)+'<section>'+
     (/snapshot file reads were blocked/i.test(r.summary||"")?'<div class="notice error">该结果声明代码快照读取受阻，Review 覆盖不足，不能将空结果视为没有缺陷。请创建新运行。</div>':"")+
     (r.context_access?'<div class="notice">快照上下文：'+r.context_access.source_read_calls+' 次源码读取 · '+r.context_access.tool_calls+' 次只读工具调用</div>':"")+
