@@ -238,6 +238,28 @@ def terminate_tree(process):
         except ProcessLookupError:
             pass
 
+def cli_failure_message(kind, returncode, stdout_path):
+    # Codex emits service failures as JSON events on stdout, not necessarily stderr.
+    # Map known messages rather than exposing arbitrary CLI output or credentials.
+    messages = []
+    if kind == "codex_cli":
+        with stdout_path.open("rb") as output:
+            raw = output.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+        for line in raw.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") == "error":
+                messages.append(str(event.get("message", "")))
+            elif event.get("type") == "turn.failed" and isinstance(event.get("error"), dict):
+                messages.append(str(event["error"].get("message", "")))
+        if any("selected model is at capacity" in message.lower() for message in messages):
+            return f"CLI 退出码 {returncode}；模型服务当前容量不足，请稍后创建重试，或在模型接入中指定其他可用模型。详细错误位于 stdout.log。"
+    return f"CLI 退出码 {returncode}；请查看运行详情中的 stdout.log 和 stderr.log"
+
 def run_cli(config, change, repo, workspace, artifact, event, deadline, emit):
     repo.unpack(change, workspace)
     artifact.mkdir(parents=True, exist_ok=True)
@@ -269,8 +291,8 @@ def run_cli(config, change, repo, workspace, artifact, event, deadline, emit):
             while process.poll() is None:
                 check_cancel(event, deadline)
                 time.sleep(0.2)
-            require(process.returncode == 0,
-                    f"CLI 退出码 {process.returncode}；请查看运行详情中的 stderr")
+            if process.returncode != 0:
+                raise DomainError(cli_failure_message(config["kind"], process.returncode, stdout_path))
     finally:
         if process is not None:
             if process.poll() is None:

@@ -97,9 +97,15 @@ export function run(state) {
     b("score-run","评测此结果",r.id,"primary");
   const actions=active(r)?b("cancel-run","取消运行",r.id):b("retry-run","创建重试",r.id)+completedAction;
   const artifacts=state.artifacts||{};
+  const capacityFailure=r.status==="failed"&&r.reviewer_snapshot?.config.kind==="codex_cli"&&
+    (artifacts["stdout.log"]||"").split("\n").some(line=>{
+      try {const event=JSON.parse(line);return (event?.type==="error"?event.message:event?.type==="turn.failed"?event.error?.message:"")?.toLowerCase().includes("selected model is at capacity");}
+      catch{return false;}
+    });
+  const runError=capacityFailure?"模型服务当前容量不足，本次审查未完成。请稍后创建重试，或在模型接入中指定其他可用模型。详细错误位于 stdout.log。":r.error;
   return '<a class="back-link" href="#/reviews">← Review</a>'+heading("REVIEW RUN",reviewer?.config.name||"Reviewer",short(r.id)+" · "+labels[r.purpose],actions)+
     meta(c)+'<div class="detail-meta">'+badge(r.status)+'<span>耗时 '+h(r.duration_seconds==null?"—":r.duration_seconds+"s")+'</span><span>Token '+((r.input_tokens||0)+(r.output_tokens||0))+'</span><span>成本 '+(r.cost_usd==null?"未提供":"$"+r.cost_usd.toFixed(5))+'</span></div>'+
-    (r.error?'<div class="notice error" style="margin-top:18px">'+h(r.error)+'</div>':"")+
+    (runError?'<div class="notice error" style="margin-top:18px">'+h(runError)+'</div>':"")+
     (active(r)?'<div class="notice" style="margin-top:18px">运行在后台执行，结果会自动刷新。可以离开此页面继续其他工作。</div>':"")+
     (r.purpose==="annotation"&&r.status==="succeeded"?'<div class="notice" style="margin-top:18px">AI 预标注已完成。'+(annotationSample?'本次结果关联 '+annotationCandidates.length+' 条样本候选问题（相同结果会合并）。请点击「审核预标注」逐条确认、驳回或标记存疑；AI 候选不会自动成为参考答案。':'未找到关联样本，请返回数据集检查。')+'</div>':"")+
     '<div class="split" style="margin-top:22px">'+codePane(state,c)+'<section>'+
