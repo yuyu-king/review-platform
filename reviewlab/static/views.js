@@ -93,7 +93,7 @@ export function run(state) {
   const annotationSample=r.purpose==="annotation"?d.samples.find(s=>s.change_id===r.change_id):null;
   const annotationCandidates=annotationSample?.candidates.filter(item=>item.source_run_ids?.includes(r.id))||[];
   const completedAction=r.status!=="succeeded"?"":r.purpose==="annotation"?
-    (annotationSample?'<a class="button primary" href="#/sample/'+h(annotationSample.id)+'">审核预标注</a>':""):
+    (annotationSample?b("audit-prelabel","审核预标注",r.id,"primary"):""):
     b("score-run","评测此结果",r.id,"primary");
   const actions=active(r)?b("cancel-run","取消运行",r.id):b("retry-run","创建重试",r.id)+completedAction;
   const artifacts=state.artifacts||{};
@@ -107,12 +107,14 @@ export function run(state) {
     meta(c)+'<div class="detail-meta">'+badge(r.status)+'<span>耗时 '+h(r.duration_seconds==null?"—":r.duration_seconds+"s")+'</span><span>Token '+((r.input_tokens||0)+(r.output_tokens||0))+'</span><span>成本 '+(r.cost_usd==null?"未提供":"$"+r.cost_usd.toFixed(5))+'</span></div>'+
     (runError?'<div class="notice error" style="margin-top:18px">'+h(runError)+'</div>':"")+
     (active(r)?'<div class="notice" style="margin-top:18px">运行在后台执行，结果会自动刷新。可以离开此页面继续其他工作。</div>':"")+
-    (r.purpose==="annotation"&&r.status==="succeeded"?'<div class="notice" style="margin-top:18px">AI 预标注已完成。'+(annotationSample?'本次结果关联 '+annotationCandidates.length+' 条样本候选问题（相同结果会合并）。请点击「审核预标注」逐条确认、驳回或标记存疑；AI 候选不会自动成为参考答案。':'未找到关联样本，请返回数据集检查。')+'</div>':"")+
-    '<div class="split" style="margin-top:22px">'+codePane(state,c)+'<section>'+
+    (r.purpose==="annotation"&&r.status==="succeeded"?'<div class="notice" style="margin-top:18px">AI 预标注已完成。'+(annotationSample?'本次结果关联 '+annotationCandidates.length+' 条样本候选问题（相同结果会合并）。可在本页逐条确认、驳回或标记存疑，保存后自动同步到样本。下方显示当前候选标注，原始输出保留在运行产物中；AI 候选不会自动成为参考答案。':'未找到关联样本，请返回数据集检查。')+'</div>':"")+
+    '<div class="split" style="margin-top:22px">'+codePane(state,c)+'<section id="run-findings" tabindex="-1">'+
     (/snapshot file reads were blocked/i.test(r.summary||"")?'<div class="notice error">该结果声明代码快照读取受阻，Review 覆盖不足，不能将空结果视为没有缺陷。请创建新运行。</div>':"")+
     (r.context_access?'<div class="notice">快照上下文：'+r.context_access.source_read_calls+' 次源码读取 · '+r.context_access.tool_calls+' 次只读工具调用</div>':"")+
     (r.summary?'<div class="notice">'+h(r.summary)+'</div>':"")+
-    (r.findings.length?r.findings.map((f,i)=>findingCard(f,"",i+1)).join(""):empty(active(r)?"正在审查代码":r.status==="succeeded"?"没有报告问题":"尚无有效结果",r.status==="succeeded"?"本次执行成功，Reviewer 返回了空的问题列表。":"运行记录与原始输出保留在下方。"))+
+    (annotationCandidates.length?annotationCandidates.map((item,i)=>findingCard(item.finding,
+      '<div class="reason">'+h(item.reason||"尚未人工裁决")+'</div><footer class="finding-foot">'+badge(item.status)+'<div class="actions">'+b("edit-annotation","编辑 / 裁决",item.id,"small")+'</div></footer>',i+1)).join(""):
+      r.findings.length?r.findings.map((f,i)=>findingCard(f,"",i+1)).join(""):empty(active(r)?"正在审查代码":r.status==="succeeded"?"没有报告问题":"尚无有效结果",r.status==="succeeded"?"本次执行成功，Reviewer 返回了空的问题列表。":"运行记录与原始输出保留在下方。"))+
     '</section></div>'+panel("运行产物","RAW OUTPUT & TRACE",Object.keys(artifacts).length?Object.entries(artifacts).map(([name,value])=>'<details class="panel-body"><summary>'+h(name)+'</summary><pre class="log">'+h(value)+'</pre></details>').join(""):'<div class="panel-body muted-note">尚无运行产物。</div>');
 }
 export function reviewers(state) {

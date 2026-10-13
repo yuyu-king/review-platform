@@ -99,11 +99,19 @@ async function showSource(path,side="head",start=1) {
   if(viewer)viewer.scrollTop=0;
 }
 function selectedSample() {
+  if(state.route[0]==="run") {
+    const run=find(state.data,"runs",state.route[1]);
+    return state.data.samples.find(sample=>sample.change_id===run?.change_id);
+  }
   return find(state.data,"samples",state.route[1]);
 }
 async function action(target) {
   const kind=target.dataset.action,id=target.dataset.id;
   if(kind==="close-dialog"){dialog.close();return;}
+  if(kind==="audit-prelabel"){
+    const findings=document.querySelector("#run-findings");
+    findings?.scrollIntoView({behavior:"smooth",block:"start"});findings?.focus({preventScroll:true});return;
+  }
   if(kind==="navigate"){navigate(target.dataset.target);return;}
   if(kind==="import-sample"||kind==="freeze-dataset"||kind==="new-experiment"){openForm(kind);return;}
   if(kind==="new-reviewer"){openForm("reviewer");return;}
@@ -115,7 +123,10 @@ async function action(target) {
     const sample=find(state.data,"samples",id);openForm("new-run",{changeId:sample.change_id,purpose:"annotation"});return;
   }
   if(kind==="add-annotation"||kind==="edit-annotation") {
-    const sample=selectedSample(),candidate=kind==="edit-annotation"?sample.candidates.find(c=>c.id===id):null;
+    const sample=selectedSample();
+    if(!sample)throw new Error("未找到关联样本，请刷新页面后重试");
+    const candidate=kind==="edit-annotation"?sample.candidates.find(c=>c.id===id):null;
+    if(kind==="edit-annotation"&&!candidate)throw new Error("候选问题已更新，请刷新页面后重试");
     openForm("annotation",{sample,candidate,expectedRevision:sample.revision});return;
   }
   if(kind==="add-evidence") {
