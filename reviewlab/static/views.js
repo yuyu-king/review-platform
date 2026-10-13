@@ -73,7 +73,7 @@ export function sample(state) {
   if (!s||!state.change) return empty("样本不存在","返回数据集工作区重新选择。");
   const c=state.change;
   return '<a class="back-link" href="#/datasets">← 数据集</a>'+heading("ANNOTATION WORKSPACE",s.title,"审核 AI 候选，或主动补充遗漏的问题。",b("add-annotation","+ 人工补充",s.id)+b("mark-reviewed","完成审核",s.id)+b("prelabel","AI 预标注",s.id,"primary"))+
-    meta(c)+'<div class="notice" style="margin-top:18px">'+badge(s.status)+'　当前修订 '+s.revision+' · 确认 '+s.candidates.filter(c=>c.status==="confirmed").length+' 条 / 候选 '+s.candidates.length+' 条'+(s.scope_note?'　审核范围：'+h(s.scope_note):"　完成审核时需明确记录审核范围。")+'</div>'+
+    meta(c)+'<div class="notice" style="margin-top:18px">'+badge(s.status)+'　当前修订 '+s.revision+' · 确认 '+s.candidates.filter(c=>c.status==="confirmed").length+' 条 / 候选 '+s.candidates.length+' 条'+(s.scope_note?'　审核范围：'+h(s.scope_note):"　完成审核后可冻结为数据集。")+'</div>'+
     '<div class="split">'+codePane(state,c)+'<section><div class="section-title" style="margin-top:0"><h2>候选问题</h2><span class="section-meta">'+s.candidates.length+' FINDINGS</span></div>'+
     (s.candidates.length?s.candidates.map((item,i)=>findingCard(item.finding,candidateActions(item,s.candidates),i+1)).join(""):empty("还没有候选问题","使用 AI 预标注，或直接添加人工发现的问题。"))+'</section></div>';
 }

@@ -133,7 +133,17 @@ class DatasetEngine:
                     "仍有待处理的候选问题，请先确认、驳回或标记存疑")
             coverage = payload.get("coverage", "partial")
             require(coverage in ("partial", "reviewed_scope"), "覆盖程度不合法")
-            sample.update(status="reviewed", scope_note=text(payload.get("scope_note"), "审核范围说明"),
+            note = payload.get("scope_note", "")
+            require(isinstance(note, str) and len(note) <= 20000, "审核范围说明应为不超过 20000 字的文本")
+            note = note.strip()
+            if not note:
+                counts = {status: sum(c["status"] == status for c in sample["candidates"])
+                          for status in ("confirmed", "rejected", "uncertain")}
+                note = (f"已处理当前 {len(sample['candidates'])} 条候选意见：确认 {counts['confirmed']} 条，"
+                        f"驳回 {counts['rejected']} 条，存疑 {counts['uncertain']} 条。"
+                        "本次仅记录候选意见的审核结果，不代表已全面检查代码或发现全部缺陷。")
+                coverage = "partial"
+            sample.update(status="reviewed", scope_note=note,
                           coverage=coverage, reviewed_at=now(), revision=sample["revision"]+1)
             return self.store.put("samples", sample)
 

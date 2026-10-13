@@ -122,6 +122,18 @@ class SnapshotTests(Fixture):
             self.p.repositories.unpack(self.change, self.root/"unpack")
 
 class DatasetTests(Fixture):
+    def test_complete_review_without_form_fields_records_scope_and_freezes(self):
+        self.p.datasets.annotate(self.sample["id"], {"finding": RAW, "status": "confirmed"})
+        for payload in ({}, {"scope_note":"  ","coverage":"reviewed_scope"}):
+            sample=self.p.datasets.mark_reviewed(self.sample["id"],payload)
+            self.assertEqual(sample["status"],"reviewed")
+            self.assertEqual(sample["coverage"],"partial")
+            self.assertIn("确认 1 条",sample["scope_note"])
+            self.assertIn("不代表已全面检查",sample["scope_note"])
+        version=self.p.datasets.freeze({"name":"no-form", "version":"1", "sample_ids":[sample["id"]]})
+        self.assertEqual(len(version["samples"][0]["references"]),1)
+        self.assertEqual(version["samples"][0]["scope_note"],sample["scope_note"])
+
     def test_annotation_decisions_allow_empty_notes_and_preserve_evidence(self):
         self.mocked_run(purpose="annotation")
         sample = self.p.store.get("samples", self.sample["id"])

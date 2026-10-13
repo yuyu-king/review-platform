@@ -43,3 +43,11 @@ test("merge offers only confirmed target opinions",()=>{
  sample.candidates=sample.candidates.filter(c=>c.status!=="confirmed");
  assert.equal(formDefinition("merge-candidates",{state:{data:{}},sample,candidate}).disabled,true);
 });
+
+test("complete review requires no input and still blocks pending opinions",()=>{
+ const ctx={state:{data:{}},sample:{candidates:[{status:"confirmed"}]}};
+ const form=formDefinition("mark-reviewed",ctx);
+ assert.equal(form.disabled,false);assert.doesNotMatch(form.html,/<input|<textarea|<select/);
+ ctx.sample.candidates.push({status:"pending"});
+ assert.equal(formDefinition("mark-reviewed",ctx).disabled,true);
+});

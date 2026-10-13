@@ -59,10 +59,13 @@ export function formDefinition(type,ctx) {
       '<details '+(f.evidence?.length?"open":"")+'><summary>代码证据</summary><div id="evidence-list">'+e.map(evidenceFields).join("")+'</div><button type="button" class="button small" data-action="add-evidence">+ 添加证据</button></details>'+
       grid(select("status","人工裁决",["confirmed","rejected","uncertain","pending"].map(x=>[x,labels[x]]),ctx.candidate?.status==="pending"?"confirmed":ctx.candidate?.status||"confirmed"),field("reason","审核备注（选填）",ctx.candidate?.reason||"","text","记录判断原因，留空也能保存。"))};
   }
-  if (type==="mark-reviewed") return {title:"完成样本审核",submit:"标记已审核",html:
-    note("审核完成不会宣称样本没有其他缺陷。存在存疑项时，它们会保留，但不会进入参考答案。")+
-    select("coverage","标注覆盖程度",[["partial","部分覆盖 · 仅审核已知问题"],["reviewed_scope","已主动检查声明的审核范围"]],ctx.sample.coverage)+
-    area("scope_note","审核范围与局限",ctx.sample.scope_note,"请说明检查了什么、是否主动补充遗漏，以及尚未验证的部分。")};
+  if (type==="mark-reviewed") {
+    const candidates=ctx.sample.candidates,pending=candidates.filter(c=>c.status==="pending").length;
+    return {title:"完成样本审核",submit:"完成审核",disabled:pending>0,html:
+      note(pending?"还有 "+pending+" 条意见待审核，请先确认、驳回或标记存疑。":"当前候选意见已处理，可以完成审核。系统会自动记录审核结果，无需填写说明。")+
+      '<p>已确认 '+candidates.filter(c=>c.status==="confirmed").length+' 条 · 已驳回 '+candidates.filter(c=>c.status==="rejected").length+' 条 · 存疑 '+candidates.filter(c=>c.status==="uncertain").length+' 条</p>'+
+      '<p class="muted-note">完成后可冻结数据集，只有已确认意见会作为参考答案。</p>'};
+  }
   if (type==="new-run") return {title:ctx.purpose==="annotation"?"AI 预标注":"创建 Review",submit:"开始后台运行",html:
     note("运行使用固定代码快照。AI 预标注的结果只会进入候选列表，仍需人工确认。")+
     select("change_id","代码变更",d.changes.map(c=>[c.id,c.title]),ctx.changeId||"")+

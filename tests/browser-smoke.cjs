@@ -42,8 +42,7 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
     await submit("保存标注修订");
     await main.getByRole("heading",{name:f.title,exact:true}).waitFor();
     await click("完成审核");
-    await dialog.locator('[name="scope_note"]').fill("Checked the division guard and zero-divisor behavior");
-    await submit("标记已审核");
+    await submit("完成审核");
     await page.locator('nav a[data-nav="datasets"]').click();
     await click("冻结数据集");
     await submit("发布冻结版本");
