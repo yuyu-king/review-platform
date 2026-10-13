@@ -139,6 +139,8 @@ class Handler(BaseHTTPRequestHandler):
             elif len(segments) == 4 and segments[:2] == ["api", "samples"]:
                 if segments[3] == "annotations":
                     result = p.datasets.annotate(segments[2], body)
+                elif segments[3] == "merge-candidates":
+                    result = p.datasets.merge_candidates(segments[2], body)
                 elif segments[3] == "reviewed":
                     result = p.datasets.mark_reviewed(segments[2], body)
                 elif segments[3] == "proposals":

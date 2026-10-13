@@ -119,6 +119,11 @@ async function action(target) {
   if(kind==="prelabel"){
     const sample=find(state.data,"samples",id);openForm("new-run",{changeId:sample.change_id,purpose:"annotation"});return;
   }
+  if(kind==="merge-candidates") {
+    const sample=selectedSample(),candidate=sample?.candidates.find(c=>c.id===id);
+    if(!candidate)throw new Error("未找到候选问题，请刷新后重试");
+    openForm("merge-candidates",{sample,candidate,expectedRevision:sample.revision});return;
+  }
   if(kind==="set-candidate-status") {
     const sample=selectedSample(),candidate=sample?.candidates.find(c=>c.id===id);
     if(!candidate)throw new Error("未找到候选问题，请刷新后重试");
@@ -179,6 +184,10 @@ document.addEventListener("click",event=>{
 });
 document.addEventListener("change",event=>{
   const target=event.target;
+  if(target.name==="target_id"&&modal?.type==="merge-candidates"){
+    const candidate=modal.ctx.sample.candidates.find(c=>c.id===target.value),preview=document.querySelector("#merge-target-preview");
+    preview.hidden=!candidate;preview.textContent=candidate?candidate.finding.description:"";return;
+  }
   if(target.name==="kind"){toggleProvider();return;}
   if(target.id==="source-side"&&state.source) {
     showSource(state.source.path,target.value,state.source.start_line).catch(error=>{render();toast(error.message,true);});
@@ -195,6 +204,10 @@ form.addEventListener("submit",async event=>{
   try {
     if(type==="import-sample"){result=await api("samples",payload);route="sample/"+result.id;}
     if(type==="freeze-dataset"){payload.sample_ids=fd.getAll("sample_ids");result=await api("datasets",payload);route="datasets";}
+    if(type==="merge-candidates") {
+      if(!payload.target_id)throw new Error("请选择保留的目标问题");
+      result=await api("samples/"+ctx.sample.id+"/merge-candidates",{source_id:ctx.candidate.id,target_id:payload.target_id,expected_revision:ctx.expectedRevision});
+    }
     if(type==="judge-candidate") {
       result=await api("samples/"+ctx.sample.id+"/annotations",{candidate_id:ctx.candidate.id,
         expected_revision:ctx.expectedRevision,finding:ctx.candidate.finding,status:payload.status,reason:payload.reason||""});

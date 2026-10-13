@@ -56,11 +56,12 @@ function codePane(state,change) {
     '<div class="source-heading mono">'+h(source.path)+'</div><div class="code-view" id="code-view">'+lines+'</div>'+
     (source.start_line>1||source.start_line+content.length<=source.total_lines?'<div class="source-pagination actions">'+(source.start_line>1?b("source-prev","上一段","","small"):"")+(source.start_line+content.length<=source.total_lines?b("source-next","下一段","","small"):"")+'</div>':"")+'</section>';
 }
-function candidateActions(item) {
-  return (item.reason?'<details class="audit-note"><summary>审核备注</summary><p>'+h(item.reason)+'</p></details>':"")+
+function candidateActions(item, peers=[]) {
+  return (item.source_run_ids?.length>1?'<details class="audit-note"><summary>发现于 '+item.source_run_ids.length+' 次审查</summary><div class="actions">'+item.source_run_ids.map(id=>'<a href="#/run/'+h(id)+'">'+h(short(id))+'</a>').join(" · ")+'</div></details>':"")+(item.reason?'<details class="audit-note"><summary>审核备注</summary><p>'+h(item.reason)+'</p></details>':"")+
     '<footer class="finding-foot">'+badge(item.status)+'<div class="actions decision-actions">'+
     [["confirmed","确认"],["rejected","驳回"],["uncertain","存疑"]].map(([status,label])=>'<button class="button small '+(item.status===status?'selected-decision':'')+'" data-action="set-candidate-status" data-id="'+h(item.id)+'" data-status="'+status+'" aria-pressed="'+(item.status===status)+'" '+(item.status===status?'disabled':'')+'>'+label+'</button>').join("")+
-    b("edit-annotation","备注",item.id,"link")+'</div></footer>';
+    b("edit-annotation","备注",item.id,"link")+
+    (peers.some(c=>c.id!==item.id&&c.finding.path===item.finding.path&&c.finding.side===item.finding.side&&c.finding.start_line<=item.finding.end_line&&item.finding.start_line<=c.finding.end_line)?b("merge-candidates","合并重复",item.id,"link"):"")+'</div></footer>';
 }
 function findingCard(f,extra="",index=1) {
   return '<article class="finding-card"><div class="finding-top"><span class="finding-index">意见 '+String(index).padStart(2,"0")+'</span>'+badge(f.category)+badge(f.severity)+'</div>'+
@@ -74,7 +75,7 @@ export function sample(state) {
   return '<a class="back-link" href="#/datasets">← 数据集</a>'+heading("ANNOTATION WORKSPACE",s.title,"审核 AI 候选，或主动补充遗漏的问题。",b("add-annotation","+ 人工补充",s.id)+b("mark-reviewed","完成审核",s.id)+b("prelabel","AI 预标注",s.id,"primary"))+
     meta(c)+'<div class="notice" style="margin-top:18px">'+badge(s.status)+'　当前修订 '+s.revision+' · 确认 '+s.candidates.filter(c=>c.status==="confirmed").length+' 条 / 候选 '+s.candidates.length+' 条'+(s.scope_note?'　审核范围：'+h(s.scope_note):"　完成审核时需明确记录审核范围。")+'</div>'+
     '<div class="split">'+codePane(state,c)+'<section><div class="section-title" style="margin-top:0"><h2>候选问题</h2><span class="section-meta">'+s.candidates.length+' FINDINGS</span></div>'+
-    (s.candidates.length?s.candidates.map((item,i)=>findingCard(item.finding,candidateActions(item),i+1)).join(""):empty("还没有候选问题","使用 AI 预标注，或直接添加人工发现的问题。"))+'</section></div>';
+    (s.candidates.length?s.candidates.map((item,i)=>findingCard(item.finding,candidateActions(item,s.candidates),i+1)).join(""):empty("还没有候选问题","使用 AI 预标注，或直接添加人工发现的问题。"))+'</section></div>';
 }
 export function reviews(state) {
   const d=state.data;
@@ -98,7 +99,7 @@ export function run(state) {
     });
   const runError=capacityFailure?"模型服务当前容量不足，请稍后重新审查或更换模型。详细错误见运行详情中的 stdout.log。":r.error;
   const changeBrief=r.change_summary||'本次涉及 '+c.changed_files.length+' 个文件：'+c.changed_files.map(path=>path.split('/').pop()).join('、')+'。';
-  const findings=candidates.length?candidates.map((item,i)=>findingCard(item.finding,candidateActions(item),i+1)).join(""):
+  const findings=candidates.length?candidates.map((item,i)=>findingCard(item.finding,candidateActions(item,sample.candidates),i+1)).join(""):
     r.findings.map((f,i)=>findingCard(f,"",i+1)).join("");
   return '<div class="review-workspace"><a class="back-link" href="#/reviews">← Review</a>'+
     heading("",r.purpose==="annotation"?"审核 AI 意见":"审查结果",c.repository_name+' · '+c.resolved_diff_base_commit.slice(0,8)+' → '+c.head_commit.slice(0,8)+' · '+(reviewer?.config.name||'Reviewer'),actions)+
@@ -107,7 +108,7 @@ export function run(state) {
     '<section class="review-overview"><div class="section-title"><h2>审查概览</h2>'+badge(r.status)+'</div><h3>改动简要</h3><p>'+h(changeBrief)+'</p>'+
     (r.summary?'<h3>AI 审查结论</h3><p>'+h(r.summary)+'</p>':"")+'</section>'+
     '<details id="review-code" class="review-disclosure"><summary>查看代码变更 <span>'+c.changed_files.length+' 个文件</span></summary>'+codePane(state,c)+'</details>'+
-    '<section id="run-findings" tabindex="-1"><div class="section-title"><h2>AI 意见 <span class="subtle">'+r.findings.length+'</span></h2>'+
+    '<section id="run-findings" tabindex="-1"><div class="section-title"><h2>AI 意见 <span class="subtle">'+(sample?candidates.length:r.findings.length)+'</span></h2>'+
     (sample&&r.status==="succeeded"?'<span class="muted-note">'+(pending?'待审核 '+pending+' 条':'本次意见已审核')+'</span>':"")+'</div>'+
     (/snapshot file reads were blocked/i.test(r.summary||"")?'<div class="notice error">源码读取受阻，本次审查覆盖不足，请重新审查。</div>':"")+
     (findings||empty(active(r)?"正在审查代码":r.status==="succeeded"?"没有报告问题":"尚无有效结果",r.status==="succeeded"?"AI 未报告有证据支持的问题。":""))+'</section>'+

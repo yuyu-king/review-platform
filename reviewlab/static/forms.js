@@ -27,6 +27,16 @@ export function formDefinition(type,ctx) {
     select("split","数据用途",[["development","开发集 · 用于调优"],["holdout","保留测试集 · 避免反复调优"]])+
     area("description","版本说明")+'<div class="field-label">选择已审核样本</div><br>'+
     (d.samples.filter(s=>s.status==="reviewed").map(s=>'<label class="check"><input type="checkbox" name="sample_ids" value="'+h(s.id)+'" checked><span>'+h(s.title)+'<small>'+s.candidates.filter(c=>c.status==="confirmed").length+' 条确认问题 · '+h(s.coverage==="partial"?"部分覆盖":"已审核声明范围")+'</small></span></label>').join("")||'<p class="muted-note">没有已审核样本。请先完成至少一个样本的人工审核。</p>')};
+  if(type==="merge-candidates") {
+    const source=ctx.candidate;
+    const choices=ctx.sample.candidates.filter(c=>c.id!==source.id&&c.finding.path===source.finding.path&&c.finding.side===source.finding.side);
+    return {title:"合并重复意见",submit:"合并",disabled:!choices.length,html:
+      note("将当前意见合并到已有问题中，保留目标问题的判断和备注，并汇总运行来源。当前意见的内容与裁决记录仍会保留在合并历史中。")+
+      '<h3>'+h(source.finding.title)+'</h3><p>'+h(source.finding.description)+'</p>'+
+      select("target_id","保留哪一条问题",[["","请选择同一根因的问题"],...choices.map(c=>[c.id,labels[c.status]+" · "+c.finding.title+" · 行 "+c.finding.start_line])])+
+      '<div id="merge-target-preview" class="form-note" hidden></div>'+
+      '<p class="muted-note">仅在根因和触发条件相同时合并，同一行的不同缺陷应分别保留。冻结版本不受影响。</p>'};
+  }
   if (type==="judge-candidate") {
     const candidate=ctx.candidate,f=candidate.finding;
     return {title:"审核 AI 意见",submit:"保存判断",html:
@@ -34,7 +44,8 @@ export function formDefinition(type,ctx) {
       select("status","你的判断",[["confirmed","确认问题"],["rejected","驳回意见"],["uncertain","暂时存疑"],["pending","待审核"]],candidate.status)+
       area("reason","审核备注（选填）",candidate.reason||"","可记录确认、驳回或存疑的原因，留空也能保存。")+
       '<details class="audit-reference"><summary>查看问题说明与证据</summary><p>'+h(f.description)+'</p><ul>'+f.evidence.map(e=>'<li><span class="mono">'+h(e.path.split("/").pop())+':'+e.start_line+'</span> '+h(e.reason)+'</li>').join("")+'</ul></details>'+
-      '<button type="button" class="button link" data-action="revise-candidate" data-id="'+h(candidate.id)+'">需要修正 AI 提取的内容？</button>'};
+      '<button type="button" class="button link" data-action="revise-candidate" data-id="'+h(candidate.id)+'">需要修正 AI 提取的内容？</button>'+
+      (ctx.sample?.candidates.some(c=>c.id!==candidate.id&&c.finding.path===f.path&&c.finding.side===f.side)?'<button type="button" class="button link merge-entry" data-action="merge-candidates" data-id="'+h(candidate.id)+'">合并重复意见</button>':'')};
   }
   if (type==="annotation") {
     const f=ctx.candidate?.finding||ctx.finding||{},e=f.evidence?.length?f.evidence:[{}];

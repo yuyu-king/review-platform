@@ -1,7 +1,24 @@
 """Dataset curation owns labels and frozen releases, never Reviewer execution."""
 from __future__ import annotations
 import copy
+import re
+import unicodedata
 from .domain import DomainError, digest, fingerprint, normalize_finding, now, require, text, uid
+
+def duplicate_key(finding):
+    # Ignore presentation and supporting metadata, but keep code punctuation/case.
+    def normalized(value):
+        return re.sub(r"\s+", " ", unicodedata.normalize("NFC", value).replace("`", "")).strip()
+    return (finding["path"], finding["side"], finding["category"],
+            normalized(finding["title"]), normalized(finding["description"]))
+
+
+def same_candidate(finding, candidate):
+    variants = [candidate["original_finding"], *candidate.get("duplicate_variants", [])]
+    return any(duplicate_key(finding) == duplicate_key(old) and
+               finding["start_line"] <= old["end_line"] and old["start_line"] <= finding["end_line"]
+               for old in variants)
+
 
 class DatasetEngine:
     def __init__(self, store, repositories):
@@ -22,12 +39,10 @@ class DatasetEngine:
         with self.store.lock:
             sample = next((s for s in self.store.list("samples") if s["change_id"] == run["change_id"]), None)
             require(sample is not None, "标注样本不存在")
-            existing = {fingerprint(c["original_finding"]): c for c in sample["candidates"]}
             added = 0
             for finding in run["findings"]:
-                signature = fingerprint(finding)
-                if signature in existing:
-                    old = existing[signature]
+                old = next((c for c in sample["candidates"] if same_candidate(finding, c)), None)
+                if old is not None:
                     if run["id"] not in old["source_run_ids"]:
                         old["source_run_ids"].append(run["id"])
                     continue
@@ -36,11 +51,29 @@ class DatasetEngine:
                         "source_run_ids": [run["id"]], "status": "pending", "reason": "",
                         "revision_ids": []}
                 sample["candidates"].append(item)
-                existing[signature] = item
                 added += 1
             if added:
                 sample["status"] = "draft"
             sample["revision"] += 1
+            return self.store.put("samples", sample)
+
+    def merge_candidates(self, sample_id, payload):
+        with self.store.lock:
+            sample = self.store.get("samples", sample_id)
+            require(payload.get("expected_revision") == sample["revision"], "样本已更新，请刷新后重试")
+            source_id, target_id = payload.get("source_id"), payload.get("target_id")
+            require(source_id != target_id, "不能合并到自身")
+            source = next((c for c in sample["candidates"] if c["id"] == source_id), None)
+            target = next((c for c in sample["candidates"] if c["id"] == target_id), None)
+            require(source is not None and target is not None, "候选问题不存在或已合并")
+            require(source["finding"]["path"] == target["finding"]["path"] and
+                    source["finding"]["side"] == target["finding"]["side"], "请选择同文件、同版本侧的重复问题")
+            target.setdefault("merged_candidates", []).append({"candidate": copy.deepcopy(source), "merged_at": now()})
+            variants = target.setdefault("duplicate_variants", [])
+            variants.extend(copy.deepcopy([source["original_finding"], *source.get("duplicate_variants", [])]))
+            target["source_run_ids"] = list(dict.fromkeys(target["source_run_ids"] + source["source_run_ids"]))
+            sample["candidates"] = [c for c in sample["candidates"] if c["id"] != source_id]
+            sample.update(status="draft", revision=sample["revision"]+1)
             return self.store.put("samples", sample)
 
     def annotate(self, sample_id, payload):
