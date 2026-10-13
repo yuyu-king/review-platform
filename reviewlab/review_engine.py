@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from .adapters import Cancelled, SYSTEM_PROMPT, endpoint, run_api, run_cli
-from .domain import DomainError, bounded_int, digest, now, parse_findings, require, text, uid
+from .domain import DomainError, bounded_int, digest, now, parse_findings, parse_json, require, text, uid
 
 class ReviewEngine:
     def __init__(self, store, repositories, datasets):
@@ -192,7 +192,7 @@ class ReviewEngine:
                 cost = (input_tokens * config["input_price_per_million"] +
                         output_tokens * config["output_price_per_million"]) / 1000000
             run = self.store.update("runs", run_id, {
-                "status": "succeeded", "findings": findings, "summary": summary, "usage": usage,
+                "status": "succeeded", "findings": findings, "summary": summary, "change_summary": parse_json(safe_raw).get("change_summary", "")[:20000], "usage": usage,
                 "input_tokens": input_tokens, "output_tokens": output_tokens, "cost_usd": cost,
                 "context_access": result.get("context_access")
             })

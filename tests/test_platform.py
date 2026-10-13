@@ -122,6 +122,18 @@ class SnapshotTests(Fixture):
             self.p.repositories.unpack(self.change, self.root/"unpack")
 
 class DatasetTests(Fixture):
+    def test_annotation_decisions_allow_empty_notes_and_preserve_evidence(self):
+        self.mocked_run(purpose="annotation")
+        sample = self.p.store.get("samples", self.sample["id"])
+        original = copy.deepcopy(sample["candidates"][0]["finding"])
+        for status in ("confirmed", "rejected", "uncertain"):
+            sample = self.p.datasets.annotate(sample["id"], {
+                "candidate_id": sample["candidates"][0]["id"], "expected_revision": sample["revision"],
+                "finding": original, "status": status})
+            self.assertEqual(sample["candidates"][0]["reason"], "")
+            self.assertEqual(sample["candidates"][0]["finding"], original)
+            self.assertEqual(sample["candidates"][0]["status"], status)
+
     def test_pending_candidates_are_not_ground_truth(self):
         run = self.mocked_run(purpose="annotation")
         self.assertEqual(run["status"], "succeeded")
@@ -275,6 +287,15 @@ class EvaluationTests(Fixture):
                 {"matches":[{"finding_id":"unknown","reference_id":finding["id"]}]})
 
 class ExecutionTests(Fixture):
+    def test_change_summary_is_saved_separately_and_old_outputs_remain_compatible(self):
+        run = self.mocked_run(json.dumps({"summary":"发现零除回归", "change_summary":"删除 divide 的零除保护。", "findings":[RAW]}))
+        self.assertEqual(run["status"], "succeeded")
+        self.assertEqual(run["change_summary"], "删除 divide 的零除保护。")
+        self.assertEqual(run["summary"], "发现零除回归")
+        old = self.mocked_run()
+        self.assertEqual(old["status"], "succeeded")
+        self.assertEqual(old["change_summary"], "")
+
     def test_invalid_output_is_failed_and_raw_is_preserved(self):
         run = self.mocked_run("This is not JSON")
         self.assertEqual(run["status"], "failed")

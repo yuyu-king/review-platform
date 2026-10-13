@@ -1,0 +1,62 @@
+/* Isolated local gateway: exercises real annotation saves with no paid model calls. */
+const {chromium}=require(process.env.REVIEWLAB_PLAYWRIGHT||"playwright");
+const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
+(async()=>{
+ const fixture=JSON.parse(fs.readFileSync(path.join(__dirname,"../.verification/browser-fixture.json"),"utf8"));
+ const browser=await chromium.launch({headless:true,executablePath:process.env.REVIEWLAB_BROWSER});
+ try {
+  const page=await browser.newPage({viewport:{width:903,height:604}}),errors=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  const session=await (await page.request.get(fixture.url+"/api/session")).json();
+  const post=async(endpoint,payload)=>{
+   const response=await page.request.post(fixture.url+"/api/"+endpoint,{headers:{"X-ReviewLab-Token":session.data.token,"Origin":fixture.url},data:payload});
+   const body=await response.json();assert.ok(response.ok(),JSON.stringify(body));return body.data;
+  };
+  const sample=await post("samples",{repository_path:fixture.repository_path,base_commit:fixture.base,head_commit:fixture.head,title:"Usability verification"});
+  const reviewer=await post("reviewers",{name:"Local usability test",kind:"openai_compatible",model:"fixture",base_url:fixture.api_url});
+  const run=await post("runs",{change_id:sample.change_id,reviewer_version_id:reviewer.id,purpose:"annotation"});
+  const url=fixture.url+"/#/run/"+run.id;
+  await page.goto(url);
+  await page.locator(".finding-card").waitFor({timeout:20000});
+  assert.equal(await page.locator("#source-file").count(),0);
+  assert.equal(await page.locator("#source-side").count(),0);
+  assert.equal(await page.locator(".code-caption").count(),0);
+  assert.equal(await page.locator("#review-code").getAttribute("open"),null);
+  assert.equal(await page.locator("#run-diagnostics").getAttribute("open"),null);
+  assert.equal(await page.locator(".evidence-list").isVisible(),false);
+  const original=(await (await page.request.get(fixture.url+"/api/state")).json()).data.samples.find(s=>s.id===sample.id).candidates[0].finding;
+  await page.getByRole("button",{name:"确认",exact:true}).click();
+  await page.locator(".finding-foot .badge.confirmed").waitFor();
+  assert.equal(page.url(),url);
+  await page.getByRole("button",{name:"备注",exact:true}).click();
+  const dialog=page.locator("dialog[open]");
+  assert.equal(await dialog.locator('input[name="path"],input[name="start_line"],input[name^="ep_"]').count(),0);
+  await dialog.locator('[name="status"]').selectOption("uncertain");
+  await dialog.locator('[name="reason"]').fill("");
+  await dialog.getByRole("button",{name:"保存判断",exact:true}).click();
+  await dialog.waitFor({state:"hidden"});await page.locator(".finding-foot .badge.uncertain").waitFor();
+  const saved=(await (await page.request.get(fixture.url+"/api/state")).json()).data.samples.find(s=>s.id===sample.id).candidates[0];
+  assert.equal(saved.reason,"");assert.deepEqual(saved.finding,original);
+  await page.locator(".finding-card .anchor").click();
+  await page.locator("#source-side").waitFor();
+  const after=await page.locator("#code-view").textContent();
+  assert.ok(!after.includes("if b == 0:"));
+  await page.locator("#source-side").selectOption("base");
+  await page.locator("#code-view").getByText("if b == 0:",{exact:true}).waitFor();
+  assert.notEqual(await page.locator("#code-view").textContent(),after);
+  await page.getByRole("button",{name:"返回变更对比",exact:true}).click();
+  assert.equal(await page.locator("#source-side").count(),0);
+  await page.locator("#review-code>summary").click();
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  assert.deepEqual(errors,[]);
+  console.log("PASS: inline blank-note decisions preserve evidence; source versions differ; clutter hidden; mobile fits.");
+  const actual=await browser.newPage({viewport:{width:903,height:604}});
+  await actual.goto("http://localhost:4317/#/run/run_3b801e5c01954897");
+  await actual.locator(".finding-card").waitFor();
+  await actual.screenshot({path:path.join(__dirname,"../.verification/review-simplified.png"),fullPage:true});
+  await actual.getByRole("button",{name:"备注",exact:true}).first().click();
+  await actual.locator("dialog[open]").waitFor();
+  await actual.screenshot({path:path.join(__dirname,"../.verification/review-decision.png")});
+ }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exit(1)});

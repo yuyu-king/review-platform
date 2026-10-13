@@ -23,3 +23,12 @@ test("Judge options contain only active API integrations and explain unmatched f
  assert.doesNotMatch(options,/Codex CLI|Archived/);
  assert.match(options,/未匹配不代表误报/);
 });
+
+test("candidate review asks only for a decision and optional note",()=>{
+ const candidate={id:"c",status:"pending",reason:"",finding:{title:"A finding",path:"src/Test.java",start_line:3,description:"Details",evidence:[{path:"src/Test.java",start_line:3,reason:"Evidence"}]}};
+ const form=formDefinition("judge-candidate",{state:{data:{}},candidate});
+ assert.match(form.html,/审核备注（选填）/);
+ assert.match(form.html,/name="status"/);
+ assert.match(form.html,/name="reason"/);
+ assert.doesNotMatch(form.html,/name="(?:path|side|start_line|end_line|title|ep_0)"/);
+});

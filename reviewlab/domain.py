@@ -51,6 +51,7 @@ FINDING_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
         "summary": {"type": "string"},
+        "change_summary": {"type": "string", "description": "简体中文概述本次代码修改的行为及涉及的功能，不混入缺陷结论。"},
         "findings": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
             "properties": {
@@ -69,7 +70,7 @@ FINDING_SCHEMA = {
             "required": ["path", "side", "start_line", "end_line", "title", "description",
                          "category", "severity", "context_level", "evidence"]}}
     },
-    "required": ["summary", "findings"]
+    "required": ["summary", "change_summary", "findings"]
 }
 
 def normalize_finding(raw):
@@ -121,6 +122,7 @@ def parse_findings(raw):
     payload = parse_json(raw) if isinstance(raw, str) else raw
     require(isinstance(payload, dict) and isinstance(payload.get("findings"), list),
             "输出必须包含 findings 数组；空结果须明确返回 []")
+    require(isinstance(payload.get("change_summary", ""), str), "change_summary 必须为文本")
     require(len(payload["findings"]) <= 500, "单次最多 500 条 Finding")
     return [normalize_finding(item) for item in payload["findings"]], str(payload.get("summary", ""))[:20000]
 

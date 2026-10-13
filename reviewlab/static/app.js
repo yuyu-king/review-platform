@@ -19,7 +19,9 @@ function toast(message,error=false) {
 function navigate(target) {location.hash="#/"+target;}
 function render() {
   const oldScroll=document.querySelector("#code-view")?.scrollTop||0;
+  const expanded=[...main.querySelectorAll("details[id][open]")].map(el=>el.id);
   main.innerHTML=renderPage(state);
+  for(const id of expanded){const el=document.getElementById(id);if(el)el.open=true;}
   const viewer=document.querySelector("#code-view");
   if(viewer) viewer.scrollTop=oldScroll;
   const section={sample:"datasets",run:"reviews",evaluation:"reviews",experiment:"experiments"}[state.route[0]]||state.route[0];
@@ -32,11 +34,6 @@ async function loadDetail(key) {
   if(route[0]==="run") changeId=find(state.data,"runs",route[1])?.change_id;
   if(route[0]==="evaluation") changeId=find(state.data,"evaluations",route[1])?.change_id;
   state.change=changeId?find(state.data,"changes",changeId):null;
-  if(changeId&&(!state.files.length||state.filesChangeId!==changeId)) {
-    const files=await api("changes/"+changeId+"/files?side=head");
-    if(routeKey()!==key)return;
-    state.files=files;state.filesChangeId=changeId;state.filesSide="head";
-  }
   if(route[0]==="run") {
     const artifacts=await api("runs/"+route[1]+"/artifacts");
     if(routeKey()===key)state.artifacts=artifacts;
@@ -92,9 +89,9 @@ async function showSource(path,side="head",start=1) {
   if(!state.change) return;
   const id=state.change.id,generation=++sourceGeneration;
   const result=await api("changes/"+id+"/file?path="+encodeURIComponent(path)+"&side="+side+"&start="+start+"&count=250");
-  const files=state.filesSide===side?state.files:await api("changes/"+id+"/files?side="+side);
   if(generation!==sourceGeneration||state.change?.id!==id)return;
-  state.source=result;state.files=files;state.filesSide=side;render();
+  state.source=result;state.filesSide=side;render();
+  const disclosure=document.querySelector("#review-code");if(disclosure){disclosure.open=true;disclosure.scrollIntoView({block:"start",behavior:"smooth"});}
   const viewer=document.querySelector("#code-view");
   if(viewer)viewer.scrollTop=0;
 }
@@ -122,12 +119,23 @@ async function action(target) {
   if(kind==="prelabel"){
     const sample=find(state.data,"samples",id);openForm("new-run",{changeId:sample.change_id,purpose:"annotation"});return;
   }
-  if(kind==="add-annotation"||kind==="edit-annotation") {
+  if(kind==="set-candidate-status") {
+    const sample=selectedSample(),candidate=sample?.candidates.find(c=>c.id===id);
+    if(!candidate)throw new Error("未找到候选问题，请刷新后重试");
+    target.disabled=true;
+    try {
+      await api("samples/"+sample.id+"/annotations",{candidate_id:id,expected_revision:sample.revision,
+        finding:candidate.finding,status:target.dataset.status,reason:candidate.reason||""});
+      toast("判断已保存");await refresh();
+    } finally {target.disabled=false;}
+    return;
+  }
+  if(kind==="add-annotation"||kind==="edit-annotation"||kind==="revise-candidate") {
     const sample=selectedSample();
     if(!sample)throw new Error("未找到关联样本，请刷新页面后重试");
-    const candidate=kind==="edit-annotation"?sample.candidates.find(c=>c.id===id):null;
-    if(kind==="edit-annotation"&&!candidate)throw new Error("候选问题已更新，请刷新页面后重试");
-    openForm("annotation",{sample,candidate,expectedRevision:sample.revision});return;
+    const candidate=kind!=="add-annotation"?sample.candidates.find(c=>c.id===id):null;
+    if(kind!=="add-annotation"&&!candidate)throw new Error("候选问题已更新，请刷新页面后重试");
+    openForm(kind==="edit-annotation"?"judge-candidate":"annotation",{sample,candidate,expectedRevision:sample.revision});return;
   }
   if(kind==="add-evidence") {
     const list=document.querySelector("#evidence-list"),count=list.querySelectorAll("[data-evidence-index]").length;
@@ -172,15 +180,8 @@ document.addEventListener("click",event=>{
 document.addEventListener("change",event=>{
   const target=event.target;
   if(target.name==="kind"){toggleProvider();return;}
-  if(target.id==="source-file"&&target.value) {
-    showSource(target.value,document.querySelector("#source-side").value).catch(error=>toast(error.message,true));
-  }
-  if(target.id==="source-side"&&state.change) {
-    const side=target.value;
-    api("changes/"+state.change.id+"/files?side="+side).then(files=>{
-      state.files=files;state.filesSide=side;state.source=null;render();
-      document.querySelector("#source-side").value=side;
-    }).catch(error=>toast(error.message,true));
+  if(target.id==="source-side"&&state.source) {
+    showSource(state.source.path,target.value,state.source.start_line).catch(error=>{render();toast(error.message,true);});
   }
 });
 form.addEventListener("submit",async event=>{
@@ -194,6 +195,10 @@ form.addEventListener("submit",async event=>{
   try {
     if(type==="import-sample"){result=await api("samples",payload);route="sample/"+result.id;}
     if(type==="freeze-dataset"){payload.sample_ids=fd.getAll("sample_ids");result=await api("datasets",payload);route="datasets";}
+    if(type==="judge-candidate") {
+      result=await api("samples/"+ctx.sample.id+"/annotations",{candidate_id:ctx.candidate.id,
+        expected_revision:ctx.expectedRevision,finding:ctx.candidate.finding,status:payload.status,reason:payload.reason||""});
+    }
     if(type==="annotation") {
       payload.start_line=Number(payload.start_line);payload.end_line=Number(payload.end_line);
       const evidence=[];

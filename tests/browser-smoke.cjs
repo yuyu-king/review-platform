@@ -110,7 +110,7 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),"mobile diff must not overflow");
     await page.screenshot({path:path.join(root,"diff-mobile.png"),fullPage:true});
     await page.setViewportSize({width:1440,height:1000});
-    await page.locator("#source-file").selectOption("calculator.py");
+    await page.locator(".finding-card .anchor").first().click();
     await page.locator("#code-view").getByText("return a / b",{exact:true}).waitFor();
     await page.screenshot({path:path.join(root,"annotation-desktop.png"),fullPage:true});
     await page.setViewportSize({width:390,height:844});

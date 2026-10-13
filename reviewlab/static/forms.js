@@ -27,9 +27,18 @@ export function formDefinition(type,ctx) {
     select("split","数据用途",[["development","开发集 · 用于调优"],["holdout","保留测试集 · 避免反复调优"]])+
     area("description","版本说明")+'<div class="field-label">选择已审核样本</div><br>'+
     (d.samples.filter(s=>s.status==="reviewed").map(s=>'<label class="check"><input type="checkbox" name="sample_ids" value="'+h(s.id)+'" checked><span>'+h(s.title)+'<small>'+s.candidates.filter(c=>c.status==="confirmed").length+' 条确认问题 · '+h(s.coverage==="partial"?"部分覆盖":"已审核声明范围")+'</small></span></label>').join("")||'<p class="muted-note">没有已审核样本。请先完成至少一个样本的人工审核。</p>')};
+  if (type==="judge-candidate") {
+    const candidate=ctx.candidate,f=candidate.finding;
+    return {title:"审核 AI 意见",submit:"保存判断",html:
+      '<div class="audit-readonly"><h3>'+h(f.title)+'</h3><p class="mono">'+h(f.path)+':'+f.start_line+'</p></div>'+
+      select("status","你的判断",[["confirmed","确认问题"],["rejected","驳回意见"],["uncertain","暂时存疑"],["pending","待审核"]],candidate.status)+
+      area("reason","审核备注（选填）",candidate.reason||"","可记录确认、驳回或存疑的原因，留空也能保存。")+
+      '<details class="audit-reference"><summary>查看问题说明与证据</summary><p>'+h(f.description)+'</p><ul>'+f.evidence.map(e=>'<li><span class="mono">'+h(e.path.split("/").pop())+':'+e.start_line+'</span> '+h(e.reason)+'</li>').join("")+'</ul></details>'+
+      '<button type="button" class="button link" data-action="revise-candidate" data-id="'+h(candidate.id)+'">需要修正 AI 提取的内容？</button>'};
+  }
   if (type==="annotation") {
     const f=ctx.candidate?.finding||ctx.finding||{},e=f.evidence?.length?f.evidence:[{}];
-    return {title:ctx.candidate?"编辑与裁决候选问题":"补充人工发现",submit:"保存标注修订",wide:true,html:
+    return {title:ctx.candidate?"修正问题内容":"补充人工发现",submit:"保存标注修订",wide:true,html:
       field("title","问题标题",f.title||"")+
       grid(select("category","问题类型",["correctness","security","performance","maintainability"].map(x=>[x,labels[x]]),f.category||"correctness"),select("severity","严重程度",["critical","high","medium","low"].map(x=>[x,labels[x]]),f.severity||"medium"))+
       grid(field("path","代码文件路径",f.path||""),select("side","版本侧",[["head","Head · 变更后"],["base","Base · 变更前"]],f.side||"head"))+
@@ -37,7 +46,7 @@ export function formDefinition(type,ctx) {
       area("description","问题说明：触发条件与实际影响",f.description||"")+
       select("context_level","发现所需上下文",[["diff","Diff · 修改片段"],["file","File · 完整文件"],["repo","Repo · 跨文件上下文"]],f.context_level||"repo")+
       '<details '+(f.evidence?.length?"open":"")+'><summary>代码证据</summary><div id="evidence-list">'+e.map(evidenceFields).join("")+'</div><button type="button" class="button small" data-action="add-evidence">+ 添加证据</button></details>'+
-      grid(select("status","人工裁决",["confirmed","rejected","uncertain","pending"].map(x=>[x,labels[x]]),ctx.candidate?.status==="pending"?"confirmed":ctx.candidate?.status||"confirmed"),field("reason","裁决依据",ctx.candidate?.reason||""))};
+      grid(select("status","人工裁决",["confirmed","rejected","uncertain","pending"].map(x=>[x,labels[x]]),ctx.candidate?.status==="pending"?"confirmed":ctx.candidate?.status||"confirmed"),field("reason","审核备注（选填）",ctx.candidate?.reason||"","text","记录判断原因，留空也能保存。"))};
   }
   if (type==="mark-reviewed") return {title:"完成样本审核",submit:"标记已审核",html:
     note("审核完成不会宣称样本没有其他缺陷。存在存疑项时，它们会保留，但不会进入参考答案。")+

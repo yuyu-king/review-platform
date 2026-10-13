@@ -12,9 +12,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from .domain import DomainError, FINDING_SCHEMA, bounded_int, require, safe_path
 
-OUTPUT_LANGUAGE_INSTRUCTION = """输出语言要求：使用简体中文撰写 summary、每条 finding 的 title 和 description，以及 evidence 的 reason。
+OUTPUT_LANGUAGE_INSTRUCTION = """输出语言要求：使用简体中文撰写 change_summary、summary、每条 finding 的 title 和 description，以及 evidence 的 reason。
 保留 JSON 字段名、枚举值、文件路径、类名、方法名与代码片段的原始格式；不要翻译这些标识符。
-即使自定义审查要求或代码材料使用英文，最终的自然语言审查结果仍须使用简体中文。"""
+即使自定义审查要求或代码材料使用英文，最终的自然语言审查结果仍须使用简体中文。
+change_summary 用 1–3 句话概述本次改了什么、涉及哪些功能或测试，只根据代码描述实际修改，不要重复缺陷结论。summary 单独概括审查结论。"""
 
 SYSTEM_PROMPT = """You are a code reviewer. Review only problems introduced or exposed by this change.
 Report actionable correctness, security, performance and maintainability defects, with concrete
