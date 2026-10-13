@@ -32,3 +32,14 @@ test("candidate review asks only for a decision and optional note",()=>{
  assert.match(form.html,/name="reason"/);
  assert.doesNotMatch(form.html,/name="(?:path|side|start_line|end_line|title|ep_0)"/);
 });
+
+test("merge offers only confirmed target opinions",()=>{
+ const finding={path:"f.java",side:"head",title:"test",description:"detail",start_line:1};
+ const candidate={id:"source",finding,status:"pending"};
+ const sample={candidates:[candidate,...["confirmed","pending","rejected","uncertain"].map(status=>({id:status,status,finding}))]};
+ const form=formDefinition("merge-candidates",{state:{data:{}},sample,candidate});
+ assert.match(form.html,/value="confirmed"/);
+ for(const status of ["pending","rejected","uncertain"])assert.ok(!form.html.includes('value="'+status+'"'));
+ sample.candidates=sample.candidates.filter(c=>c.status!=="confirmed");
+ assert.equal(formDefinition("merge-candidates",{state:{data:{}},sample,candidate}).disabled,true);
+});

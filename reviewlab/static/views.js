@@ -60,8 +60,8 @@ function candidateActions(item, peers=[]) {
   return (item.source_run_ids?.length>1?'<details class="audit-note"><summary>发现于 '+item.source_run_ids.length+' 次审查</summary><div class="actions">'+item.source_run_ids.map(id=>'<a href="#/run/'+h(id)+'">'+h(short(id))+'</a>').join(" · ")+'</div></details>':"")+(item.reason?'<details class="audit-note"><summary>审核备注</summary><p>'+h(item.reason)+'</p></details>':"")+
     '<footer class="finding-foot">'+badge(item.status)+'<div class="actions decision-actions">'+
     [["confirmed","确认"],["rejected","驳回"],["uncertain","存疑"]].map(([status,label])=>'<button class="button small '+(item.status===status?'selected-decision':'')+'" data-action="set-candidate-status" data-id="'+h(item.id)+'" data-status="'+status+'" aria-pressed="'+(item.status===status)+'" '+(item.status===status?'disabled':'')+'>'+label+'</button>').join("")+
-    b("edit-annotation","备注",item.id,"link")+
-    (peers.some(c=>c.id!==item.id&&c.finding.path===item.finding.path&&c.finding.side===item.finding.side&&c.finding.start_line<=item.finding.end_line&&item.finding.start_line<=c.finding.end_line)?b("merge-candidates","合并重复",item.id,"link"):"")+'</div></footer>';
+    b("edit-annotation","备注",item.id,"link")+b("delete-candidate","删除",item.id,"link")+
+    (peers.some(c=>c.id!==item.id&&c.status==="confirmed"&&c.finding.path===item.finding.path&&c.finding.side===item.finding.side&&c.finding.start_line<=item.finding.end_line&&item.finding.start_line<=c.finding.end_line)?b("merge-candidates","合并重复",item.id,"link"):"")+'</div></footer>';
 }
 function findingCard(f,extra="",index=1) {
   return '<article class="finding-card"><div class="finding-top"><span class="finding-index">意见 '+String(index).padStart(2,"0")+'</span>'+badge(f.category)+badge(f.severity)+'</div>'+
@@ -99,7 +99,7 @@ export function run(state) {
     });
   const runError=capacityFailure?"模型服务当前容量不足，请稍后重新审查或更换模型。详细错误见运行详情中的 stdout.log。":r.error;
   const changeBrief=r.change_summary||'本次涉及 '+c.changed_files.length+' 个文件：'+c.changed_files.map(path=>path.split('/').pop()).join('、')+'。';
-  const findings=candidates.length?candidates.map((item,i)=>findingCard(item.finding,candidateActions(item,sample.candidates),i+1)).join(""):
+  const findings=sample?candidates.map((item,i)=>findingCard(item.finding,candidateActions(item,sample.candidates),i+1)).join(""):
     r.findings.map((f,i)=>findingCard(f,"",i+1)).join("");
   return '<div class="review-workspace"><a class="back-link" href="#/reviews">← Review</a>'+
     heading("",r.purpose==="annotation"?"审核 AI 意见":"审查结果",c.repository_name+' · '+c.resolved_diff_base_commit.slice(0,8)+' → '+c.head_commit.slice(0,8)+' · '+(reviewer?.config.name||'Reviewer'),actions)+
@@ -111,7 +111,7 @@ export function run(state) {
     '<section id="run-findings" tabindex="-1"><div class="section-title"><h2>AI 意见 <span class="subtle">'+(sample?candidates.length:r.findings.length)+'</span></h2>'+
     (sample&&r.status==="succeeded"?'<span class="muted-note">'+(pending?'待审核 '+pending+' 条':'本次意见已审核')+'</span>':"")+'</div>'+
     (/snapshot file reads were blocked/i.test(r.summary||"")?'<div class="notice error">源码读取受阻，本次审查覆盖不足，请重新审查。</div>':"")+
-    (findings||empty(active(r)?"正在审查代码":r.status==="succeeded"?"没有报告问题":"尚无有效结果",r.status==="succeeded"?"AI 未报告有证据支持的问题。":""))+'</section>'+
+    (findings||empty(active(r)?"正在审查代码":sample&&r.findings.length?"本次意见已从候选中排除":r.status==="succeeded"?"没有报告问题":"尚无有效结果",sample&&r.findings.length?"原始输出可在运行详情中查看。":r.status==="succeeded"?"AI 未报告有证据支持的问题。":""))+'</section>'+
     '<details id="run-diagnostics" class="review-disclosure"><summary>运行详情与工具调用</summary><div class="diagnostics-body"><div class="detail-meta"><span>耗时 '+h(r.duration_seconds==null?'—':r.duration_seconds+'s')+'</span><span>Token '+((r.input_tokens||0)+(r.output_tokens||0))+'</span><span>成本 '+(r.cost_usd==null?'未提供':'$'+r.cost_usd.toFixed(5))+'</span><span class="mono">'+h(r.id)+'</span></div>'+
     (r.context_access?'<p>工具调用：'+r.context_access.source_read_calls+' 次源码读取 · '+r.context_access.tool_calls+' 次只读工具调用</p>':"")+
     Object.entries(artifacts).map(([name,value])=>'<details><summary>'+h(name)+'</summary><pre class="log">'+h(value)+'</pre></details>').join("")+'</div></details></div>';

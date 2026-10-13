@@ -46,6 +46,12 @@ class DatasetEngine:
                     if run["id"] not in old["source_run_ids"]:
                         old["source_run_ids"].append(run["id"])
                     continue
+                excluded = next((entry["candidate"] for entry in sample.get("excluded_candidates", [])
+                                 if same_candidate(finding, entry["candidate"])), None)
+                if excluded is not None:
+                    if run["id"] not in excluded["source_run_ids"]:
+                        excluded["source_run_ids"].append(run["id"])
+                    continue
                 item = {"id": uid("candidate"), "original_finding": copy.deepcopy(finding),
                         "finding": copy.deepcopy(finding), "source": "ai",
                         "source_run_ids": [run["id"]], "status": "pending", "reason": "",
@@ -66,6 +72,7 @@ class DatasetEngine:
             source = next((c for c in sample["candidates"] if c["id"] == source_id), None)
             target = next((c for c in sample["candidates"] if c["id"] == target_id), None)
             require(source is not None and target is not None, "候选问题不存在或已合并")
+            require(target["status"] == "confirmed", "只能合并到已确认的意见")
             require(source["finding"]["path"] == target["finding"]["path"] and
                     source["finding"]["side"] == target["finding"]["side"], "请选择同文件、同版本侧的重复问题")
             target.setdefault("merged_candidates", []).append({"candidate": copy.deepcopy(source), "merged_at": now()})
@@ -73,6 +80,17 @@ class DatasetEngine:
             variants.extend(copy.deepcopy([source["original_finding"], *source.get("duplicate_variants", [])]))
             target["source_run_ids"] = list(dict.fromkeys(target["source_run_ids"] + source["source_run_ids"]))
             sample["candidates"] = [c for c in sample["candidates"] if c["id"] != source_id]
+            sample.update(status="draft", revision=sample["revision"]+1)
+            return self.store.put("samples", sample)
+
+    def delete_candidate(self, sample_id, payload):
+        with self.store.lock:
+            sample = self.store.get("samples", sample_id)
+            require(payload.get("expected_revision") == sample["revision"], "样本已更新，请刷新后重试")
+            candidate = next((c for c in sample["candidates"] if c["id"] == payload.get("candidate_id")), None)
+            require(candidate is not None, "候选问题不存在或已删除")
+            sample.setdefault("excluded_candidates", []).append({"candidate": copy.deepcopy(candidate), "deleted_at": now()})
+            sample["candidates"] = [c for c in sample["candidates"] if c["id"] != candidate["id"]]
             sample.update(status="draft", revision=sample["revision"]+1)
             return self.store.put("samples", sample)
 

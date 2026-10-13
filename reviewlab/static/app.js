@@ -124,14 +124,15 @@ async function action(target) {
     if(!candidate)throw new Error("未找到候选问题，请刷新后重试");
     openForm("merge-candidates",{sample,candidate,expectedRevision:sample.revision});return;
   }
-  if(kind==="set-candidate-status") {
+  if(kind==="set-candidate-status"||kind==="delete-candidate") {
     const sample=selectedSample(),candidate=sample?.candidates.find(c=>c.id===id);
     if(!candidate)throw new Error("未找到候选问题，请刷新后重试");
     target.disabled=true;
     try {
-      await api("samples/"+sample.id+"/annotations",{candidate_id:id,expected_revision:sample.revision,
+      if(kind==="delete-candidate")await api("samples/"+sample.id+"/delete-candidate",{candidate_id:id,expected_revision:sample.revision});
+      else await api("samples/"+sample.id+"/annotations",{candidate_id:id,expected_revision:sample.revision,
         finding:candidate.finding,status:target.dataset.status,reason:candidate.reason||""});
-      toast("判断已保存");await refresh();
+      toast(kind==="delete-candidate"?"已删除并从候选中排除":"判断已保存");await refresh();
     } finally {target.disabled=false;}
     return;
   }

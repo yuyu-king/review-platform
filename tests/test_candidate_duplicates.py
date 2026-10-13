@@ -45,3 +45,30 @@ class DuplicateTests(Fixture):
             self.p.datasets.merge_candidates(sample["id"],{"source_id":source["id"],"target_id":target["id"],"expected_revision":sample["revision"]})
         self.mocked_run(json.dumps({"summary":"", "findings":[variant]}),purpose="annotation")
         self.assertEqual(len(self.p.store.get("samples",sample["id"])["candidates"]),1)
+
+    def test_merge_rejects_unconfirmed_targets(self):
+        self.mocked_run(purpose="annotation")
+        variant=copy.deepcopy(RAW);variant["title"]="Another phrasing"
+        self.mocked_run(json.dumps({"summary":"", "findings":[variant]}),purpose="annotation")
+        sample=self.p.store.get("samples",self.sample["id"])
+        target,source=sample["candidates"]
+        for status in ("pending","uncertain","rejected"):
+            sample=self.p.datasets.annotate(sample["id"],{"candidate_id":target["id"],"finding":target["finding"],"status":status})
+            with self.assertRaisesRegex(DomainError,"已确认"):
+                self.p.datasets.merge_candidates(sample["id"],{"source_id":source["id"],"target_id":target["id"],"expected_revision":sample["revision"]})
+            self.assertEqual(len(self.p.store.get("samples",sample["id"])["candidates"]),2)
+
+    def test_delete_excludes_repeated_results_without_changing_frozen_version(self):
+        sample,version=self.confirmed_version()
+        run=self.mocked_run(purpose="annotation")
+        sample=self.p.store.get("samples",sample["id"])
+        candidate=copy.deepcopy(sample["candidates"][0])
+        with self.assertRaises(DomainError):
+            self.p.datasets.delete_candidate(sample["id"],{"candidate_id":candidate["id"],"expected_revision":-1})
+        saved=self.p.datasets.delete_candidate(sample["id"],{"candidate_id":candidate["id"],"expected_revision":sample["revision"]})
+        self.assertEqual(saved["candidates"],[])
+        self.assertEqual(saved["excluded_candidates"][0]["candidate"],candidate)
+        self.mocked_run(purpose="annotation")
+        self.assertEqual(self.p.store.get("samples",sample["id"])["candidates"],[])
+        self.assertEqual(self.p.store.get("dataset_versions",version["id"]),version)
+        self.assertEqual(self.p.store.get("runs",run["id"])["findings"],run["findings"])
