@@ -11,9 +11,10 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from .adapters import Cancelled, SYSTEM_PROMPT, endpoint, run_api, run_cli
+from .adapters import Cancelled, SYSTEM_PROMPT, check_cancel, endpoint, run_api, run_cli
 from .domain import DomainError, bounded_int, digest, now, parse_findings, parse_json, require, text, uid
 from .strategies import builtins, run_deep
+from .repository_context import POLICY_VERSION, collect_context, context_hash
 
 class ReviewEngine:
     def __init__(self, store, repositories, datasets):
@@ -153,6 +154,7 @@ class ReviewEngine:
                 "stages": [], "coverage_limits": [], "candidate_findings": [], "verification_verdicts": [],
                 "repeat_index": payload.get("repeat_index", 0), "variant_id": payload.get("variant_id"),
                 "knowledge_snapshot": knowledge,
+                "repository_context_policy": POLICY_VERSION,
                 "timeout_seconds": timeout, "findings": [], "summary": "", "usage": {}, "error": None,
                 "parent_run_id": payload.get("parent_run_id"), "experiment_id": payload.get("experiment_id"),
                 "created_at": now()
@@ -198,6 +200,14 @@ class ReviewEngine:
             if run.get("knowledge_snapshot"):
                 config = {**config, "_project_knowledge": run["knowledge_snapshot"]}
             self.repositories.verify(change)
+            context = collect_context(self.repositories, change, lambda: check_cancel(Combined(), deadline))
+            context = json.loads(self.redact(json.dumps(context, ensure_ascii=False)))
+            context["content_hash"] = context_hash(context)
+            config = {**config, "_repository_context": context}
+            self.store.update("runs", run_id, {"repository_context": context, "coverage_limits": context["limitations"]})
+            emit({"type": "repository_context", "policy_version": context["policy_version"],
+                  "documents": {side: [d["path"] for d in data["documents"]] for side, data in context["sides"].items()},
+                  "limitations": context["limitations"]})
             emit({"type": "start", "change_id": change["id"], "reviewer_version_id": reviewer["id"],
                   "config_hash": reviewer["config_hash"]})
             if config["kind"] == "openai_compatible":

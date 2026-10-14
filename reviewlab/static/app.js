@@ -125,7 +125,6 @@ async function action(target) {
   if(kind==="delete-reviewer"){openForm("delete-reviewer",{reviewer:find(state.data,"reviewer_versions",id)});return;}
   if(kind==="run-reviewer"){openForm("new-run",{reviewerId:id});return;}
   if(kind==="new-run"){openForm("new-run");return;}
-  if(kind==="project-knowledge"){openForm("project-knowledge");return;}
   if(kind==="verify-finding"||kind==="verify-existing-tests"){
     const status=await api("verification/availability");
     if(!status.ready)throw new Error(status.reason);
@@ -249,10 +248,14 @@ form.addEventListener("submit",async event=>{
           context_level:payload.context_level,evidence}});
     }
     if(type==="mark-reviewed")result=await api("samples/"+ctx.sample.id+"/reviewed",payload);
-    if(type==="new-run"){result=await api("runs",payload);route="run/"+result.id;}
-    if(type==="project-knowledge"){
-      result=await api("project-knowledge",{name:payload.name,repository_id:payload.repository_id,confirmed:fd.has("confirmed"),
-        entries:[{path_glob:payload.path_glob,content:payload.content,source:payload.source}]});
+    if(type==="new-run"){
+      if(payload.timeout_minutes?.trim()){
+        const minutes=Number(payload.timeout_minutes);
+        if(!Number.isInteger(minutes)||minutes<1||minutes>120)throw new Error("时间预算应为 1–120 分钟的整数");
+        payload.timeout_seconds=minutes*60;
+      }
+      delete payload.timeout_minutes;
+      result=await api("runs",payload);route="run/"+result.id;
     }
     if(type==="reviewer") {
       for(const key of ["timeout_seconds","max_output_tokens","max_rounds"])payload[key]=Number(payload[key]);
@@ -267,7 +270,6 @@ form.addEventListener("submit",async event=>{
     if(type==="new-experiment"){
       payload.reviewer_version_ids=fd.getAll("reviewer_version_ids");payload.repeats=Number(payload.repeats);
       payload.strategy_ids=fd.getAll("strategy_ids");
-      payload.knowledge_version_ids=fd.getAll("knowledge_version_ids");
       if(!payload.strategy_ids.length)throw new Error("请选择至少一个审查策略");
       result=await api("experiments",payload);route="experiment/"+result.id;
     }

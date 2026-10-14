@@ -2,7 +2,7 @@ import {h,percent,short} from "./api.js";
 const stages={understand:"理解变更",discover:"探索与发现",verify:"独立复核",consolidate:"合并与输出"};
 const decisions={supported:"源码支持 · 未执行复现",refuted:"复核反驳",insufficient:"证据不足"};
 export function reviewScopeDetails(run,verifications=[]) {
-  if(!run.coverage_limits?.length&&!run.stages?.length)return "";
+  if(!run.coverage_limits?.length&&!run.stages?.length&&!run.repository_context)return "";
   const tasks=run.stages?.find(s=>s.id==="understand")?.output?.tasks||[];
   const results=new Map((run.stages?.find(s=>s.id==="discover")?.output?.task_results||[]).map(t=>[t.task_id,t]));
   const completed=tasks.filter(t=>results.get(t.task_id)?.status==="checked").length;
@@ -12,6 +12,7 @@ export function reviewScopeDetails(run,verifications=[]) {
   const executions=verifications.filter(v=>v.review_run_id===run.id);
   const states={queued:"等待执行",running:"执行中",observed_regression:"观察到行为回归，仍需核实断言",inconclusive:"没有得到明确结论",incomplete:"验证未完成",cancelled:"已取消",interrupted:"已中断"};
   return '<details id="run-coverage" class="review-disclosure"><summary>审查范围与局限</summary><div class="diagnostics-body">'+
+    (run.repository_context?'<p>项目资料：已自动从本次 Base / Head 代码快照发现并预载，作为项目约定与需求意图的依据。</p><details><summary>查看项目资料来源</summary>'+Object.entries(run.repository_context.sides).map(([side,data])=>'<p>'+h(side==='head'?'Head · 变更后':'Base · 变更前')+'</p>'+(data.documents.length?'<ul>'+data.documents.map(doc=>'<li>'+h(doc.path)+' · '+h(doc.truncated?'预载开头部分':'已预载全文')+'</li>').join('')+'</ul>':'<p>未预载项目文档。</p>')).join('')+(run.repository_context.limitations||[]).map(value=>'<p>'+h(value)+'</p>').join('')+'</details>':'')+
     (tasks.length?'<p>审查任务：'+completed+' / '+tasks.length+' 项有完成记录。这是审查范围记录，不代表已发现全部缺陷。</p><ul>'+tasks.map(task=>{
       const result=results.get(task.task_id);
       return '<li>'+h(task.risk)+' · '+h(result?.status==="checked"?'已检查':result?.status==="incomplete"?'未完成':'尚无完成记录')+

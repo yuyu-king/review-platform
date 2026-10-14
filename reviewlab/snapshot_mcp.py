@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from context_search import search_files
 from index_query import query_index
+from repository_context import list_documents
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 
@@ -25,6 +26,8 @@ TOOLS.append(tool("snapshot_context","Query Java declarations and one-hop static
     {"side":SIDE,"operation":{"type":"string","enum":["definitions","at_line","incoming","outgoing","tests"]},
      "path":{"type":"string"},"line":{"type":"integer"},"symbol_id":{"type":"string"},"query":{"type":"string"},
      "offset":{"type":"integer"},"limit":{"type":"integer"}},["side","operation"]))
+TOOLS.append(tool("snapshot_project_docs","List snapshot project documentation, scoped AGENTS and wiki. Read selected paths with snapshot_read.",
+    {"side":SIDE,"query":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},["side"]))
 
 def integer(value, low, high):
     if type(value) is not int or not low <= value <= high: raise ValueError("Invalid range")
@@ -73,6 +76,11 @@ class SnapshotTools:
         elif name=="snapshot_read":
             lines=self.text(side,args["path"]);start=integer(args.get("start",1),1,10000000);count=integer(args.get("count",250),1,1000)
             result={"path":args["path"],"side":side,"total_lines":len(lines),"start_line":start,"lines":[{"line":i+1,"text":line} for i,line in enumerate(lines) if start-1<=i<start-1+count]}
+        elif name=="snapshot_project_docs":
+            context_path=self.workspace/"project-context.json"
+            if context_path.is_symlink():raise ValueError("Invalid project context path")
+            value=json.loads(context_path.read_text(encoding="utf-8")) if context_path.is_file() else {}
+            result=list_documents(value,side,args.get("query",""),args.get("offset",0),args.get("limit",50))
         elif name=="snapshot_context":
             index_path=self.workspace/"context-index.json"
             if index_path.is_symlink():raise ValueError("Invalid index path")

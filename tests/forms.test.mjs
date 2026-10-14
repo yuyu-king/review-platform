@@ -34,6 +34,17 @@ const ctx=versions=>({run,state:{data:{runs:[run],changes:[{id:"c1",title:"test"
 reviewer_versions:[{id:"api",config:{kind:"openai_compatible",name:"deepseek"}},
 {id:"cli",config:{kind:"codex_cli",name:"Codex CLI"}},
 {id:"deleted",deleted_at:"today",config:{kind:"openai_compatible",name:"Archived"}}]}}});
+test("new review has an optional per-run budget with defaults preserved",()=>{
+ const form=formDefinition("new-run",ctx([]));
+ assert.match(form.html,/时间预算（选填）/);
+ assert.match(form.html,/name="timeout_minutes" type="number" value=""/);
+ assert.match(form.html,/1–120 分钟/);
+ assert.match(form.html,/各阶段按比例调整/);
+ assert.match(form.html,/自动读取代码快照中的 AGENTS.md/);
+ assert.doesNotMatch(form.html,/knowledge_version_id|项目资料（选填）/);
+ const experiment=formDefinition("new-experiment",ctx([]));
+ assert.doesNotMatch(experiment.html,/knowledge_version_ids|增加项目资料对照/);
+});
 test("scoring requires a frozen version containing this change",()=>{
  for(const versions of [[],[{id:"unrelated",samples:[{change_id:"c2"}]}]]) {
   const form=formDefinition("score-run",ctx(versions));

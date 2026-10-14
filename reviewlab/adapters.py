@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from .domain import DomainError, FINDING_SCHEMA, bounded_int, require, safe_path
 from .context_search import search_files
+from .repository_context import DOCUMENT_RULE, document_catalog, list_documents, prompt_context
 
 OUTPUT_LANGUAGE_INSTRUCTION = """输出语言要求：使用简体中文撰写 change_summary、summary、每条 finding 的 title 和 description，以及 evidence 的 reason。
 保留 JSON 字段名、枚举值、文件路径、类名、方法名与代码片段的原始格式；不要翻译这些标识符。
@@ -49,6 +50,12 @@ TOOLS = [
             "limit": {"type": "integer"}},
             "required": ["query"]}}}
 ]
+
+TOOLS.append({"type": "function", "function": {"name": "list_project_docs",
+    "description": "List repository AGENTS, overviews and wiki/docs from Base or Head. Follow next_offset and read relevant paths with read_file.",
+    "parameters": {"type": "object", "properties": {
+        "side": {"type": "string", "enum": ["base", "head"]}, "query": {"type": "string"},
+        "offset": {"type": "integer"}, "limit": {"type": "integer"}}, "required": []}}})
 
 class Cancelled(Exception):
     pass
@@ -111,6 +118,10 @@ def execute_tool(name, args, repo, change, check=lambda: None):
     require(isinstance(args, dict), "工具参数必须是对象")
     side = args.get("side", "head")
     require(side in ("base", "head"), "工具 side 不合法")
+    if name == "list_project_docs":
+        check()
+        value = {"sides": {side: {"catalog": document_catalog(repo.files(change, side), change["changed_files"])}}}
+        return list_documents(value, side, args.get("query", ""), args.get("offset", 0), args.get("limit", 50))
     if name == "read_file":
         start = bounded_int(args.get("start_line", 1), 1, 10000000, "起始行")
         count = bounded_int(args.get("count", 160), 1, 400, "读取行数")
@@ -136,7 +147,7 @@ def execute_tool(name, args, repo, change, check=lambda: None):
     raise DomainError("不支持的工具：" + str(name))
 
 def task_prompt(change, config):
-    return (
+    prompt = (
         config.get("prompt", SYSTEM_PROMPT) + "\n\n" + OUTPUT_LANGUAGE_INSTRUCTION + "\n\nOutput schema:\n" +
         json.dumps(FINDING_SCHEMA, ensure_ascii=False) +
         "\n\nChange metadata:\n" + json.dumps({
@@ -146,6 +157,9 @@ def task_prompt(change, config):
             "changed_files": change["changed_files"]
         }, ensure_ascii=False) + "\n\nDiff:\n" + change["diff"]
     )
+    if config.get("_repository_context"):
+        prompt += "\n\n" + DOCUMENT_RULE + "\n自动发现的仓库项目资料：\n" + json.dumps(prompt_context(config["_repository_context"]), ensure_ascii=False)
+    return prompt
 
 def run_api(config, change, repo, event, deadline, emit):
     messages = [{"role": "system", "content": SYSTEM_PROMPT},
@@ -209,7 +223,7 @@ def cli_command(config, workspace, artifact):
             "mcp_servers.reviewlab_snapshots.command":snapshot_server["command"],
             "mcp_servers.reviewlab_snapshots.args":snapshot_server["args"],
             "mcp_servers.reviewlab_snapshots.required":True,
-            "mcp_servers.reviewlab_snapshots.enabled_tools":["snapshot_list","snapshot_read","snapshot_search","snapshot_context"],
+            "mcp_servers.reviewlab_snapshots.enabled_tools":["snapshot_list","snapshot_read","snapshot_search","snapshot_context","snapshot_project_docs"],
             "features.shell_tool":False, "features.apps":False, "features.multi_agent":False,
             "features.multi_agent_v2":False, "features.memories":False, "features.hooks":False,
             "features.plugins":False, "features.remote_plugin":False, "features.browser_use":False,
@@ -318,6 +332,8 @@ def run_cli(config, change, repo, workspace, artifact, event, deadline, emit):
     repo.unpack(change, workspace)
     if config.get("_context_index"):
         (workspace / "context-index.json").write_text(json.dumps(config["_context_index"]), encoding="utf-8")
+    if config.get("_repository_context"):
+        (workspace / "project-context.json").write_text(json.dumps(config["_repository_context"]), encoding="utf-8")
     artifact.mkdir(parents=True, exist_ok=True)
     (artifact / "schema.json").write_text(json.dumps(config.get("_output_schema", FINDING_SCHEMA)), encoding="utf-8")
     command = cli_command(config, workspace, artifact)
@@ -326,7 +342,7 @@ def run_cli(config, change, repo, workspace, artifact, event, deadline, emit):
               "Read files only inside those two directories. Use no external sources or unrelated MCP tools. "
               "You cannot execute tests in this read-only review. Return only the JSON result.")
     if config["kind"] in ("codex_cli", "claude_cli"):
-        prompt += ("\nThe reviewlab_snapshots MCP server exposes snapshot_list, snapshot_read, snapshot_search, and snapshot_context. "
+        prompt += ("\nThe reviewlab_snapshots MCP server exposes snapshot_list, snapshot_read, snapshot_search, snapshot_context, and snapshot_project_docs. "
                    "Use these read-only tools for all repository context. They read base/head directly without shell execution. "
                    "Do not use shell commands to read snapshots. Before finalizing, read the relevant changed source with snapshot_read. "
                    "If snapshot tools fail, explicitly report that review could not be completed; do not claim no defects.")

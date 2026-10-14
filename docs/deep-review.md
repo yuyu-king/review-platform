@@ -4,8 +4,8 @@
 
 ## 已接通的使用路径
 
-1. 在样本页创建审查，选择现有 CLI 接入及“深度审查 · 独立复核”。省略策略时继续使用旧单轮流程。API 接入选择深度策略会在入队前报错。
-2. 平台以四个独立 CLI 会话执行理解、发现、复核、合并，分别使用独立工作目录和 Schema。默认阶段预算为 120 / 600 / 360 / 120 秒，总计 20 分钟；较小总预算按比例缩减。
+1. 在样本页创建审查，选择现有 CLI 接入及“深度审查 · 独立复核”。自动读取仓库内 AGENTS.md、README 与 wiki/docs 资料。省略策略时继续使用旧单轮流程。API 接入选择深度策略会在入队前报错。
+2. 平台以四个独立 CLI 会话执行理解、发现、复核、合并，分别使用独立工作目录和 Schema。默认阶段预算为 120 / 600 / 360 / 120 秒，总计 20 分钟。创建 Review 或 AI 预标注时，可展开“时间预算（选填）”设置 1–120 分钟；各阶段按总预算同比例缩减或延长，例如 40 分钟约为 4 / 20 / 12 / 4 分钟。启动、快照准备和索引时间也计入总预算，实际阶段预算以运行记录为准。
 3. 运行详情默认展示改动概览、最终意见与覆盖提示。展开“审查阶段与候选记录”查看任务清单、各阶段输出、证据不足和被反驳的候选；日志和产物继续按需展开。
 4. 在实验页选择同一模型接入、冻结数据集、单轮和深度策略，默认各重复 3 次、统一预算 1200 秒。报告保存实际配置，展示按样本和重复序号配对的新增命中、丢失命中、严重漏报、人工确认误报数变化、疑似复核误杀与耗时差异。
 5. 对未命中的参考问题，可在评分详情记录漏报归因，形成新修订。工具调用次数本身不是归因依据。疑似复核误杀使用保守匹配提出提示，仍需人工核实。
@@ -52,11 +52,21 @@ mvn -f java-indexer/pom.xml package
 
 共享快照搜索支持字面量 query、path glob、case_sensitive、offset、limit；不再只扫描前 3000 个文件。分页返回 next_offset，读取受阻和跳过文件显式列出。源码快照原有 30000 文件上限仍为显式拒绝，不会静默截断。
 
-## 人工确认的项目资料
+## 自动读取仓库项目资料
 
-“模型与接入”页可发布项目资料版本，需明确确认来源、适用仓库和路径。审查时可在折叠选项中选择资料；任务冻结所选版本，按变更路径过滤。
+创建 Review、AI 预标注及实验时，平台自动从 Base / Head 快照发现项目资料，不需要用户填写或选择资料版本。
 
-实验可额外选择每个仓库的资料版本，为深度策略增加带资料的组合，原有不带资料的组合保留。项目说明只是业务证据，不能覆盖工具权限或输出协议。权限、租户隔离等检查必须有项目实际约束，不能凭空添加。资料不可覆盖；修改时发布新版本。没有自动从一次驳回生成全局忽略规则。
+- 根目录和变更文件祖先目录中的 `AGENTS.md`（大小写不敏感）、`AGENTS.override.md`、`CLAUDE.md`。
+- 适用目录中的 README、CONTEXT、ARCHITECTURE，以及 wiki / docs / documentation 中的文档。
+- 文档里的相对 Markdown 链接，限当前源码快照内的目标。
+
+AGENTS 约定按目录作用于代码；较近目录的约定优先。Base / Head 资料分别对应各自版本，文档变更也作为审查材料。资料用于理解需求意图和业务规则，结合源码核实，并记录可定位的证据。
+
+每侧最多预载 16 份文档，每份开头最多 400 行 / 8000 字符，两侧各分配 24000 字符预算，总预载最多 48000 字符。入口文档引用的仓库内资料优先预载。剩余目录保留完整分页索引：CLI 使用 `snapshot_project_docs` 列出后调用 `snapshot_read`；API 使用 `list_project_docs` 后调用 `read_file`。预载不全、读取受阻明确记录，不把预载次数当作模型确实阅读或理解的证明。
+
+运行记录保存发现策略版本、快照 Hash、资料目录、实际提供的内容及内容 Hash。“审查范围与局限”里可展开资料来源。只读取提交快照：未提交的本地资料、独立 GitHub Wiki 仓库和外部网页当前不自动加载。评测数据库、人工标注和未来修复不参与资料发现。
+
+原项目资料对象与接口保留用于历史数据兼容；页面已移除手动发布、选择资料及实验资料选项。新审查默认使用仓库文档。
 
 ## 可选容器验证
 
@@ -82,8 +92,8 @@ $env:REVIEWLAB_VERIFICATION_IMAGE='your-image@sha256:<64位摘要>'
 ## 接口与兼容性
 
 - GET `/api/state` 新增 review_strategies、project_knowledge、verifications。
-- POST `/api/runs` 可选 strategy_id、knowledge_version_id；默认单轮。冻结 reviewer_snapshot、strategy_snapshot、knowledge_snapshot。
-- POST `/api/experiments` 新增 strategy_ids、统一 timeout_seconds、可选 knowledge_version_ids；默认重复 3 次。
+- POST `/api/runs` 可选 strategy_id；默认单轮。冻结 reviewer_snapshot、strategy_snapshot，并记录自动仓库资料的策略与快照来源。knowledge_version_id 仅保留兼容。
+- POST `/api/experiments` 新增 strategy_ids、统一 timeout_seconds；默认重复 3 次，自动读取各样本的仓库文档。knowledge_version_ids 仅保留兼容。
 - POST `/api/project-knowledge`：name、repository_id、entries[{path_glob,content,source}]、confirmed=true。
 - POST `/api/evaluations/:id/diagnose-miss`：reference_id、cause、reason，生成新评分修订。
 - GET `/api/verification/availability`；POST `/api/verifications`：review_run_id、finding_id、mode；POST `/api/verifications/:id/cancel`。

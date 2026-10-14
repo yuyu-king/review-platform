@@ -122,7 +122,7 @@ export function run(state) {
     Object.entries(artifacts).map(([name,value])=>'<details><summary>'+h(name)+'</summary><pre class="log">'+h(value)+'</pre></details>').join("")+'</div></details></div>';
 }
 export function reviewers(state) {
-  return heading("PROVIDERS & REVIEWERS","模型与接入","管理 API 与 CLI 接入，支持直接修改和删除。",b("project-knowledge","发布项目资料")+b("new-reviewer","+ 新增接入","","primary"))+
+  return heading("PROVIDERS & REVIEWERS","模型与接入","管理 API 与 CLI 接入，支持直接修改和删除。",b("new-reviewer","+ 新增接入","","primary"))+
     '<div class="notice">支持 Codex CLI、Claude CLI 和 OpenAI Chat Completions 格式兼容 API。CLI 使用本机登录状态；API 密钥仅从服务端环境变量读取。</div>'+
     '<div class="reviewer-grid">'+state.data.reviewer_versions.filter(r=>!r.deleted_at).map(r=>{
       const c=r.config;

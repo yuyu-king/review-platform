@@ -17,11 +17,6 @@ export function formDefinition(type,ctx) {
   if(type==="import-benchmark")return {title:"导入基准草稿",submit:"导入为待审核样本",html:
     note("导入准备脚本生成的 manifest.json。候选保持待审核，开发集与保留集按根因分组；不会自动冻结或确认答案。")+
     field("manifest","基准清单","","file")};
-  if(type==="project-knowledge")return {title:"发布项目审查资料",submit:"发布新版本",html:
-    field("name","资料名称")+select("repository_id","仓库",[...new Map(d.changes.map(c=>[c.repository_id,c.repository_name])).entries()])+
-    field("path_glob","适用路径","*")+area("content","模块说明、业务不变量或接口约束")+
-    field("source","业务规则来源","","text","只填写项目需求或既有约定，禁止填写保留集答案与事后修复提示。")+
-    check("confirmed","我已核实这些项目约束，且未包含评测参考答案",false)};
   if (type==="import-sample") return {title:"导入代码变更",submit:"导入并保留快照",html:
     note("只读取 Git 数据，不切换原仓库分支。代码快照会独立保存，之后不依赖原仓库路径。")+
     field("title","样本名称","","text","可留空，自动使用仓库与 commit 范围命名。")+
@@ -80,7 +75,8 @@ export function formDefinition(type,ctx) {
     select("change_id","代码变更",d.changes.map(c=>[c.id,c.title]),ctx.changeId||"")+
     select("reviewer_version_id","模型接入",reviewerOptions(d),ctx.reviewerId||"")+
     select("strategy_id","审查策略",strategyOptions(d),"baseline-v1")+
-    '<details><summary>项目资料（选填）</summary>'+select("knowledge_version_id","已确认资料版本",[["","不使用"],...(d.project_knowledge||[]).map(k=>[k.id,k.name])])+note("仅支持深度策略，资料必须属于同一仓库；每次运行固定其版本。")+'</details>'+
+    note("自动读取代码快照中的 AGENTS.md、README 和项目 wiki/docs，理解项目约定与需求意图。")+
+    '<details><summary>时间预算（选填）</summary>'+field("timeout_minutes","本次审查时间预算（分钟）","","number","留空使用默认预算：深度审查 20 分钟，单轮使用模型接入的预算。可填写 1–120 分钟，深度审查各阶段按比例调整。")+'</details>'+
     select("purpose","用途",[["standalone","独立 Review"],["annotation","AI 预标注 → 数据集候选"]],ctx.purpose||"standalone")+
     '<p class="muted-note">深度审查仅支持 CLI，默认 20 分钟，分阶段发现并独立复核；单轮使用模型接入的预算。均会实际调用已配置模型。</p>'};
   if (type==="delete-reviewer") return {title:"删除模型接入",submit:"删除",html:
@@ -120,7 +116,6 @@ export function formDefinition(type,ctx) {
     '<div class="field-label">Reviewer 版本（可多选）</div><br>'+
     d.reviewer_versions.filter(r=>!r.deleted_at).map(r=>'<label class="check"><input name="reviewer_version_ids" type="checkbox" value="'+h(r.id)+'"><span>'+h(r.config.name)+'<small>'+h(r.config.model||labels[r.config.kind])+' · '+h(short(r.id))+'</small></span></label>').join("")+
     '<div class="field-label">审查策略（可多选；深度策略仅支持 CLI）</div>'+strategyOptions(d).map(([id,name])=>'<label class="check"><input name="strategy_ids" type="checkbox" value="'+h(id)+'" '+(id==="baseline-v1"?'checked':'')+'><span>'+h(name)+'</span></label>').join("")+
-    '<details><summary>增加项目资料对照（可选）</summary><p>为数据集的每个仓库选择一个已确认版本；额外运行带资料的深度策略，与不带资料的策略对照。</p>'+(d.project_knowledge||[]).map(k=>'<label class="check"><input name="knowledge_version_ids" type="checkbox" value="'+h(k.id)+'"><span>'+h(k.name)+'</span></label>').join('')+'</details>'+
     grid(field("repeats","每个组合重复运行次数",3,"number"),select("comparison_type","实验目的",[["system","完整系统对比"],["controlled","受控变量实验"]]))+
     field("timeout_seconds","各策略统一时间预算（秒）",1200,"number","策略对照默认固定为 20 分钟，避免把额外预算误认为策略收益。")+
     select("judge_reviewer_version_id","匹配方式",judgeOptions(d))+

@@ -1,6 +1,7 @@
 import copy
 import json
 import sys
+import time
 from unittest.mock import patch
 from tests.test_platform import Fixture, RAW
 from reviewlab.domain import DomainError
@@ -25,6 +26,24 @@ def stage_outputs():
 
 
 class DeepReviewTests(Fixture):
+    def test_larger_total_budget_extends_every_stage_and_retry_preserves_it(self):
+        reviewer = self.p.reviews.create_reviewer({"name": "Long review", "kind": "claude_cli"})
+        run = self.p.reviews.create_run({"change_id": self.change["id"], "reviewer_version_id": reviewer["id"],
+            "strategy_id": "deep-v1", "timeout_seconds": 2400}, submit=False)
+        durations = []
+        outputs = stage_outputs()
+        def fake(config, change, repo, workspace, artifact, event, deadline, emit):
+            durations.append(deadline-time.monotonic())
+            return {"raw": json.dumps(outputs[artifact.name]), "usage": {}}
+        with patch("reviewlab.strategies.run_cli", side_effect=fake):
+            result = self.p.reviews.perform(run["id"])
+        self.assertEqual(result["status"], "succeeded", result.get("error"))
+        for actual, expected in zip(durations, (240, 1200, 720, 240)):
+            self.assertAlmostEqual(actual, expected, delta=3)
+        with patch.object(self.p.reviews.pool, "submit"):
+            retried = self.p.reviews.retry(run["id"])
+        self.assertEqual(retried["timeout_seconds"], 2400)
+
     def create(self, kind="claude_cli"):
         reviewer = self.p.reviews.create_reviewer({"name": "CLI Test", "kind": kind})
         run = self.p.reviews.create_run({"change_id": self.change["id"], "reviewer_version_id": reviewer["id"],
