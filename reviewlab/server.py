@@ -69,6 +69,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"token": self.server.csrf_token})
             if path == "/api/state":
                 return self.json(p.state())
+            if path == "/api/verification/availability":
+                return self.json(p.verification.availability())
             if len(segments) == 3 and segments[:2] == ["api", "changes"]:
                 return self.json(p.store.get("changes", segments[2]))
             if len(segments) == 4 and segments[:2] == ["api", "changes"]:
@@ -119,6 +121,11 @@ class Handler(BaseHTTPRequestHandler):
                     body.get("repository_path"), body.get("limit", 100), body.get("offset", 0)))
             if segments == ["api", "samples"]:
                 result = p.datasets.import_sample(body)
+            elif segments == ["api", "benchmarks", "import"]:
+                result = p.datasets.import_benchmark(body)
+            elif segments == ["api", "project-knowledge"]:
+                from .project_knowledge import ProjectKnowledge
+                result = ProjectKnowledge(p.store).create(body)
             elif segments == ["api", "datasets"]:
                 result = p.datasets.freeze(body)
             elif segments == ["api", "reviewers"]:
@@ -132,6 +139,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise DomainError("未知操作")
             elif segments == ["api", "runs"]:
                 result = p.reviews.create_run(body)
+            elif segments == ["api", "verifications"]:
+                result = p.verification.create(body.get("review_run_id"), body.get("finding_id"), body.get("mode", "probe"))
+            elif len(segments) == 4 and segments[:2] == ["api", "verifications"] and segments[3] == "cancel":
+                result = p.verification.cancel(segments[2])
             elif segments == ["api", "evaluations"]:
                 result = p.evaluation.score(body)
             elif segments == ["api", "experiments"]:
@@ -153,15 +164,13 @@ class Handler(BaseHTTPRequestHandler):
                 if segments[3] == "cancel":
                     result = p.reviews.cancel(segments[2])
                 elif segments[3] == "retry":
-                    old = p.store.get("runs", segments[2])
-                    result = p.reviews.create_run({
-                        "change_id": old["change_id"], "reviewer_version_id": old["reviewer_version_id"],
-                        "purpose": old["purpose"], "timeout_seconds": old["timeout_seconds"],
-                        "parent_run_id": old["id"]})
+                    result = p.reviews.retry(segments[2])
                 else:
                     raise DomainError("未知操作")
             elif len(segments) == 4 and segments[:2] == ["api", "evaluations"] and segments[3] == "adjudicate":
                 result = p.evaluation.adjudicate(segments[2], body)
+            elif len(segments) == 4 and segments[:2] == ["api", "evaluations"] and segments[3] == "diagnose-miss":
+                result = p.evaluation.diagnose_miss(segments[2], body)
             elif len(segments) == 4 and segments[:2] == ["api", "experiments"] and segments[3] == "cancel":
                 result = p.evaluation.cancel(segments[2])
             else:

@@ -72,9 +72,18 @@ function openForm(type,context={}) {
   for(const input of dialog.querySelectorAll('input[name$="_price_per_million"]'))input.step="any";
   for(const input of dialog.querySelectorAll('input[type="number"]'))input.min="0";
   if(type==="reviewer")toggleProvider();
+  if(type==="freeze-dataset")updateDatasetSplit();
   document.querySelector("#dialog-submit").disabled=!!def.disabled;
   dialog.showModal();
   if(type==="import-sample")commitPicker=createCommitPicker(form,document.querySelector("#dialog-submit"));
+}
+function updateDatasetSplit() {
+  const split=form.querySelector('[name="split"]').value;
+  for(const input of form.querySelectorAll('[name="sample_ids"]')) {
+    input.disabled=input.dataset.split!=="all"&&input.dataset.split!==split;
+    input.checked=!input.disabled;
+    input.closest("label").hidden=input.disabled;
+  }
 }
 function toggleProvider() {
   const kind=form.querySelector('[name="kind"]')?.value;
@@ -110,12 +119,20 @@ async function action(target) {
     findings?.scrollIntoView({behavior:"smooth",block:"start"});findings?.focus({preventScroll:true});return;
   }
   if(kind==="navigate"){navigate(target.dataset.target);return;}
-  if(kind==="import-sample"||kind==="freeze-dataset"||kind==="new-experiment"){openForm(kind);return;}
+  if(kind==="import-sample"||kind==="import-benchmark"||kind==="freeze-dataset"||kind==="new-experiment"){openForm(kind);return;}
   if(kind==="new-reviewer"){openForm("reviewer");return;}
   if(kind==="edit-reviewer"){openForm("reviewer",{reviewer:find(state.data,"reviewer_versions",id)});return;}
   if(kind==="delete-reviewer"){openForm("delete-reviewer",{reviewer:find(state.data,"reviewer_versions",id)});return;}
   if(kind==="run-reviewer"){openForm("new-run",{reviewerId:id});return;}
   if(kind==="new-run"){openForm("new-run");return;}
+  if(kind==="project-knowledge"){openForm("project-knowledge");return;}
+  if(kind==="verify-finding"||kind==="verify-existing-tests"){
+    const status=await api("verification/availability");
+    if(!status.ready)throw new Error(status.reason);
+    await api("verifications",{review_run_id:state.route[1],finding_id:id,mode:kind==="verify-existing-tests"?"existing_tests":"probe"});toast("已创建容器验证任务");await refresh();return;
+  }
+  if(kind==="cancel-verification"){await api("verifications/"+id+"/cancel",{});await refresh();return;}
+  if(kind==="diagnose-miss"){openForm("diagnose-miss",{evaluation:find(state.data,"evaluations",state.route[1]),referenceId:id});return;}
   if(kind==="prelabel"){
     const sample=find(state.data,"samples",id);openForm("new-run",{changeId:sample.change_id,purpose:"annotation"});return;
   }
@@ -189,6 +206,7 @@ document.addEventListener("change",event=>{
     const candidate=modal.ctx.sample.candidates.find(c=>c.id===target.value),preview=document.querySelector("#merge-target-preview");
     preview.hidden=!candidate;preview.textContent=candidate?candidate.finding.description:"";return;
   }
+  if(target.name==="split"&&modal?.type==="freeze-dataset"){updateDatasetSplit();return;}
   if(target.name==="kind"){toggleProvider();return;}
   if(target.id==="source-side"&&state.source) {
     showSource(state.source.path,target.value,state.source.start_line).catch(error=>{render();toast(error.message,true);});
@@ -205,6 +223,10 @@ form.addEventListener("submit",async event=>{
   try {
     if(type==="import-sample"){result=await api("samples",payload);route="sample/"+result.id;}
     if(type==="freeze-dataset"){payload.sample_ids=fd.getAll("sample_ids");result=await api("datasets",payload);route="datasets";}
+    if(type==="import-benchmark"){
+      const file=fd.get("manifest");if(!file?.size)throw new Error("请选择 manifest.json");
+      result=await api("benchmarks/import",JSON.parse(await file.text()));route="datasets";
+    }
     if(type==="merge-candidates") {
       if(!payload.target_id)throw new Error("请选择保留的目标问题");
       result=await api("samples/"+ctx.sample.id+"/merge-candidates",{source_id:ctx.candidate.id,target_id:payload.target_id,expected_revision:ctx.expectedRevision});
@@ -228,6 +250,10 @@ form.addEventListener("submit",async event=>{
     }
     if(type==="mark-reviewed")result=await api("samples/"+ctx.sample.id+"/reviewed",payload);
     if(type==="new-run"){result=await api("runs",payload);route="run/"+result.id;}
+    if(type==="project-knowledge"){
+      result=await api("project-knowledge",{name:payload.name,repository_id:payload.repository_id,confirmed:fd.has("confirmed"),
+        entries:[{path_glob:payload.path_glob,content:payload.content,source:payload.source}]});
+    }
     if(type==="reviewer") {
       for(const key of ["timeout_seconds","max_output_tokens","max_rounds"])payload[key]=Number(payload[key]);
       payload.use_tools=fd.has("use_tools");payload.json_mode=fd.has("json_mode");payload.skip_safe_check=fd.has("skip_safe_check");
@@ -240,7 +266,13 @@ form.addEventListener("submit",async event=>{
     }
     if(type==="new-experiment"){
       payload.reviewer_version_ids=fd.getAll("reviewer_version_ids");payload.repeats=Number(payload.repeats);
+      payload.strategy_ids=fd.getAll("strategy_ids");
+      payload.knowledge_version_ids=fd.getAll("knowledge_version_ids");
+      if(!payload.strategy_ids.length)throw new Error("请选择至少一个审查策略");
       result=await api("experiments",payload);route="experiment/"+result.id;
+    }
+    if(type==="diagnose-miss"){
+      result=await api("evaluations/"+ctx.evaluation.id+"/diagnose-miss",{...payload,reference_id:ctx.referenceId});route="evaluation/"+result.id;
     }
     if(type==="adjudicate"){
       payload.finding_id=ctx.findingId;
@@ -260,9 +292,13 @@ window.addEventListener("hashchange",()=>{
   state.route=routeKey().split("/");
   refresh();
 });
+document.addEventListener("visibilitychange",()=>{
+  if(!document.hidden)refresh();
+});
 setInterval(()=>{
   const busy=state.data.runs.some(r=>["queued","running"].includes(r.status))||
-    state.data.experiments.some(e=>["queued","running"].includes(e.status));
+    state.data.experiments.some(e=>["queued","running"].includes(e.status))||
+    (state.data.verifications||[]).some(v=>["queued","running"].includes(v.status));
   if(busy)refresh();
 },2500);
 connect().then(refresh).catch(error=>{

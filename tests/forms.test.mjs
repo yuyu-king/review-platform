@@ -1,6 +1,34 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {formDefinition} from "../reviewlab/static/forms.js";
+import {deepReviewDetails,reviewScopeDetails} from "../reviewlab/static/deep-review.js";
+
+test("scope notes do not masquerade as executed verification records",()=>{
+ const run={id:"run",coverage_limits:Array.from({length:8},(_,i)=>"Scope note "+i),
+  verification_verdicts:[{decision:"supported"}],stages:[
+   {id:"understand",output:{tasks:[{task_id:"a",risk:"Inheritance"},{task_id:"b",risk:"<script>Tests</script>"}]}},
+   {id:"discover",output:{task_results:[{task_id:"a",status:"checked"},{task_id:"b",status:"incomplete",reason:"Budget exhausted"}]}},
+   {id:"verify",status:"succeeded"}]};
+ const html=reviewScopeDetails(run);
+ assert.match(html,/审查范围与局限/);
+ assert.doesNotMatch(html,/8 条记录|<script>|<details[^>]*open/);
+ assert.match(html,/1 \/ 2 项有完成记录/);
+ assert.match(html,/Budget exhausted/);
+ assert.match(html,/执行验证：未运行测试或最小复现/);
+ assert.match(html,/各阶段原始说明/);
+ assert.match(html,/Scope note 7/);
+ const executed=reviewScopeDetails(run,[{review_run_id:"run",mode:"existing_tests",status:"incomplete"}]);
+ assert.match(executed,/项目已有测试：验证未完成/);
+ assert.doesNotMatch(executed,/执行验证：未运行测试/);
+});
+
+test("deep stage content is escaped and collapsed by default",()=>{
+ const html=deepReviewDetails({stages:[{id:"verify",status:"incomplete",error:"<script>bad</script>"}],
+  candidate_findings:[{candidate_id:"x",title:"<img>",description:"pending"}]});
+ assert.doesNotMatch(html,/<script>|<img>|<details[^>]*open/);
+ assert.match(html,/&lt;script&gt;/);
+ assert.match(html,/未完成复核/);
+});
 const run={id:"r1",status:"succeeded",change_id:"c1",reviewer_version_id:"api"};
 const ctx=versions=>({run,state:{data:{runs:[run],changes:[{id:"c1",title:"test"}],dataset_versions:versions,
 reviewer_versions:[{id:"api",config:{kind:"openai_compatible",name:"deepseek"}},

@@ -105,6 +105,15 @@ def normalize_finding(raw):
             "start_line": bounded_int(item.get("start_line", 1), 1, 10000000, "证据行"),
             "reason": text(item.get("reason"), "证据说明")
         })
+    for field in ("trigger", "impact", "change_relation", "verification_reason"):
+        if field in raw:
+            result[field] = text(raw[field], field)
+    if "verification_status" in raw:
+        require(raw["verification_status"] in ("source_supported", "reproduced", "not_verified"), "验证状态不合法")
+        result["verification_status"] = raw["verification_status"]
+    if "candidate_ids" in raw:
+        require(isinstance(raw["candidate_ids"], list) and len(raw["candidate_ids"]) <= 10000, "候选引用不合法")
+        result["candidate_ids"] = [text(value, "候选 ID", 200) for value in raw["candidate_ids"]]
     return result
 
 def parse_json(raw):

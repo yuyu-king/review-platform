@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 from .domain import DomainError, now
 
-IMMUTABLE = {"dataset_versions", "evaluations", "annotation_revisions", "changes"}
+IMMUTABLE = {"dataset_versions", "evaluations", "annotation_revisions", "changes", "review_strategies", "project_knowledge"}
 
 class Store:
     def __init__(self, root):
@@ -67,7 +67,7 @@ class Store:
             return self.put(kind, obj)
 
     def interrupt_orphans(self):
-        for kind in ("runs", "experiments"):
+        for kind in ("runs", "experiments", "verifications"):
             for obj in self.list(kind):
                 if obj.get("status") in ("queued", "running"):
                     self.update(kind, obj["id"], {"status": "interrupted", "finished_at": now(),

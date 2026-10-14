@@ -1,9 +1,11 @@
 """Reviewer versions and asynchronous, isolated review execution."""
 from __future__ import annotations
 import json
+import copy
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -11,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from .adapters import Cancelled, SYSTEM_PROMPT, endpoint, run_api, run_cli
 from .domain import DomainError, bounded_int, digest, now, parse_findings, parse_json, require, text, uid
+from .strategies import builtins, run_deep
 
 class ReviewEngine:
     def __init__(self, store, repositories, datasets):
@@ -20,6 +23,16 @@ class ReviewEngine:
         self.events_lock = threading.Lock()
         self.artifacts = store.root / "runs"
         self.artifacts.mkdir(exist_ok=True)
+        for strategy in builtins():
+            if not any(s["id"] == strategy["id"] for s in store.list("review_strategies")):
+                store.put("review_strategies", strategy)
+
+    def strategy(self, strategy_id=None):
+        return self.store.get("review_strategies", strategy_id or "baseline-v1")
+
+    def check_strategy(self, reviewer, strategy):
+        require(strategy["kind"] == "baseline" or reviewer["config"]["kind"] in ("codex_cli", "claude_cli"),
+                "深度策略当前仅支持 CLI；API 不会自动降级，请选择单轮策略")
 
     def seed_reviewers(self):
         if self.store.list("reviewer_versions"):
@@ -117,17 +130,29 @@ class ReviewEngine:
                 self.events[key] = threading.Event()
             return self.events[key]
 
-    def create_run(self, payload, submit=True):
+    def create_run(self, payload, submit=True, *, reviewer_snapshot=None, strategy_snapshot=None):
         with self.store.lock:
             change = self.store.get("changes", payload.get("change_id"))
-            reviewer = self.active_reviewer(payload.get("reviewer_version_id"))
+            reviewer = copy.deepcopy(reviewer_snapshot) if reviewer_snapshot else self.active_reviewer(payload.get("reviewer_version_id"))
+            strategy = copy.deepcopy(strategy_snapshot) if strategy_snapshot else self.strategy(payload.get("strategy_id"))
+            self.check_strategy(reviewer, strategy)
+            knowledge = None
+            if payload.get("knowledge_version_id"):
+                from .project_knowledge import ProjectKnowledge
+                require(strategy["kind"] == "deep", "项目资料当前仅支持深度策略")
+                knowledge = ProjectKnowledge(self.store).select(payload["knowledge_version_id"], change)
             purpose = payload.get("purpose", "standalone")
             require(purpose in ("standalone", "annotation", "evaluation"), "运行用途不合法")
-            timeout = bounded_int(payload.get("timeout_seconds", reviewer["config"]["timeout_seconds"]),
+            default_timeout = strategy.get("default_timeout_seconds") or reviewer["config"]["timeout_seconds"]
+            timeout = bounded_int(payload.get("timeout_seconds", default_timeout),
                                   10, 7200, "超时时间")
             value = self.store.put("runs", {
                 "id": uid("run"), "change_id": change["id"], "reviewer_version_id": reviewer["id"],
                 "reviewer_config_hash": reviewer["config_hash"], "reviewer_snapshot": reviewer, "purpose": purpose, "status": "queued",
+                "strategy_id": strategy["id"], "strategy_snapshot": strategy, "strategy_config_hash": strategy["config_hash"],
+                "stages": [], "coverage_limits": [], "candidate_findings": [], "verification_verdicts": [],
+                "repeat_index": payload.get("repeat_index", 0), "variant_id": payload.get("variant_id"),
+                "knowledge_snapshot": knowledge,
                 "timeout_seconds": timeout, "findings": [], "summary": "", "usage": {}, "error": None,
                 "parent_run_id": payload.get("parent_run_id"), "experiment_id": payload.get("experiment_id"),
                 "created_at": now()
@@ -170,6 +195,8 @@ class ReviewEngine:
                 latest = self.store.get("runs", run_id)
                 reviewer = latest.get("reviewer_snapshot") or self.store.get("reviewer_versions", run["reviewer_version_id"])
             config = reviewer["config"]
+            if run.get("knowledge_snapshot"):
+                config = {**config, "_project_knowledge": run["knowledge_snapshot"]}
             self.repositories.verify(change)
             emit({"type": "start", "change_id": change["id"], "reviewer_version_id": reviewer["id"],
                   "config_hash": reviewer["config_hash"]})
@@ -177,8 +204,27 @@ class ReviewEngine:
                 result = run_api(config, change, self.repositories, Combined(), deadline, emit)
             else:
                 with tempfile.TemporaryDirectory(prefix="input-", dir=artifact) as temporary:
-                    result = run_cli(config, change, self.repositories, Path(temporary),
-                                     artifact, Combined(), deadline, emit)
+                    strategy = run.get("strategy_snapshot") or self.strategy()
+                    if strategy["kind"] == "deep":
+                        if strategy.get("context_mode") == "java":
+                            from .java_context import JavaContext
+                            try:
+                                context = JavaContext(self.store.root, self.repositories).build(change, Combined(), deadline)
+                            except Cancelled:
+                                raise
+                            except (OSError, ValueError, TimeoutError, subprocess.SubprocessError) as exc:
+                                context = {"status": "unavailable", "sides": {}, "limitations": [
+                                    "Java 索引不可用，已降级为文本检索：" + self.redact(str(exc))[:500]]}
+                            config = {**config, "_context_index": context}
+                            emit({"type": "java_context", "status": context["status"], "limitations": context["limitations"]})
+                        def progress(value):
+                            safe = json.loads(self.redact(json.dumps(value, ensure_ascii=False)))
+                            self.store.update("runs", run_id, safe)
+                        result = run_deep(config, strategy, change, self.repositories, Path(temporary),
+                                          artifact, Combined(), deadline, emit, progress)
+                    else:
+                        result = run_cli(config, change, self.repositories, Path(temporary),
+                                         artifact, Combined(), deadline, emit)
             safe_raw = self.redact(result["raw"])
             (artifact / "result.txt").write_text(safe_raw, encoding="utf-8")
             findings, summary = parse_findings(safe_raw)
@@ -191,17 +237,21 @@ class ReviewEngine:
             if cost is None and config["input_price_per_million"] is not None and config["output_price_per_million"] is not None:
                 cost = (input_tokens * config["input_price_per_million"] +
                         output_tokens * config["output_price_per_million"]) / 1000000
-            run = self.store.update("runs", run_id, {
+            completed = {
                 "status": "succeeded", "findings": findings, "summary": summary, "change_summary": parse_json(safe_raw).get("change_summary", "")[:20000], "usage": usage,
                 "input_tokens": input_tokens, "output_tokens": output_tokens, "cost_usd": cost,
                 "context_access": result.get("context_access")
-            })
-            if run["purpose"] == "annotation":
-                self.datasets.add_candidates(run)
+            }
+            # Publish the terminal state only after annotation candidates are available.
+            # Platform.state takes the same lock so polling observes one consistent snapshot.
+            with self.store.lock:
+                if run["purpose"] == "annotation":
+                    self.datasets.add_candidates({**run, **completed})
+                run = self.store.update("runs", run_id, completed)
         except Cancelled:
             self.store.update("runs", run_id, {"status": "cancelled", "error": "运行已取消"})
-        except TimeoutError:
-            self.store.update("runs", run_id, {"status": "timed_out", "error": "运行超过时间预算"})
+        except TimeoutError as exc:
+            self.store.update("runs", run_id, {"status": "timed_out", "error": self.redact(str(exc))[:3000] or "运行超过时间预算"})
         except Exception as exc:
             message = self.redact(str(exc))[:3000]
             emit({"type": "error", "error": message, "error_type": type(exc).__name__})
@@ -219,11 +269,23 @@ class ReviewEngine:
         self.event_for(run_id).set()
         return self.store.update("runs", run_id, {"cancel_requested": True})
 
+    def retry(self, run_id):
+        old = self.store.get("runs", run_id)
+        return self.create_run({"change_id": old["change_id"], "reviewer_version_id": old["reviewer_version_id"],
+                                "purpose": old["purpose"], "timeout_seconds": old["timeout_seconds"],
+                                "knowledge_version_id": (old.get("knowledge_snapshot") or {}).get("id"),
+                                "parent_run_id": old["id"]},
+                               reviewer_snapshot=old.get("reviewer_snapshot"),
+                               strategy_snapshot=old.get("strategy_snapshot") or self.strategy())
+
     def artifacts_for(self, run_id):
         self.store.get("runs", run_id)
         root = self.artifacts / run_id
         value = {}
-        for name in ("trace.jsonl", "result.txt", "stdout.log", "stderr.log", "snapshot-tools.jsonl"):
+        names = ["trace.jsonl", "result.txt", "stdout.log", "stderr.log", "snapshot-tools.jsonl"]
+        for stage in ("understand", "discover", "verify", "consolidate"):
+            names.extend(f"stages/{stage}/{name}" for name in ("answer.json", "stdout.log", "stderr.log", "snapshot-tools.jsonl"))
+        for name in names:
             path = root / name
             if path.is_file():
                 with path.open("rb") as source:

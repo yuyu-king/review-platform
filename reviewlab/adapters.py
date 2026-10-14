@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 from .domain import DomainError, FINDING_SCHEMA, bounded_int, require, safe_path
+from .context_search import search_files
 
 OUTPUT_LANGUAGE_INSTRUCTION = """输出语言要求：使用简体中文撰写 change_summary、summary、每条 finding 的 title 和 description，以及 evidence 的 reason。
 保留 JSON 字段名、枚举值、文件路径、类名、方法名与代码片段的原始格式；不要翻译这些标识符。
@@ -42,7 +43,10 @@ TOOLS = [
     {"type": "function", "function": {
         "name": "search", "description": "Literal text search in repository source, returns matching lines.",
         "parameters": {"type": "object", "properties": {
-            "query": {"type": "string"}, "side": {"type": "string", "enum": ["base", "head"]}},
+            "query": {"type": "string"}, "side": {"type": "string", "enum": ["base", "head"]},
+            "path": {"type": "string", "description": "Optional relative path glob"},
+            "case_sensitive": {"type": "boolean"}, "offset": {"type": "integer"},
+            "limit": {"type": "integer"}},
             "required": ["query"]}}}
 ]
 
@@ -103,7 +107,7 @@ def api_completion(config, messages, deadline, tools=None):
             "API 输出被截断或过滤，请增大输出预算或检查模型")
     return payload, choices[0]["message"]
 
-def execute_tool(name, args, repo, change):
+def execute_tool(name, args, repo, change, check=lambda: None):
     require(isinstance(args, dict), "工具参数必须是对象")
     side = args.get("side", "head")
     require(side in ("base", "head"), "工具 side 不合法")
@@ -118,25 +122,17 @@ def execute_tool(name, args, repo, change):
         files = [p for p in repo.files(change, side) if query.lower() in p.lower()]
         return {"files": files[:400], "total": len(files), "truncated": len(files) > 400}
     if name == "search":
-        query = args.get("query")
-        require(isinstance(query, str) and 1 <= len(query) <= 300, "搜索词长度应为 1–300")
-        matches, inspected, skipped = [], 0, 0
-        for path in repo.files(change, side):
-            if inspected >= 3000 or len(matches) >= 80:
-                break
-            inspected += 1
+        def read_lines(path):
             try:
-                result = repo.read(change, path, side, 1, 10000000)
-            except DomainError:
-                skipped += 1
-                continue
-            for i, line in enumerate(result["content"].splitlines(), 1):
-                if query.lower() in line.lower():
-                    matches.append({"path": path, "side": side, "line": i, "text": line[:500]})
-                    if len(matches) >= 80:
-                        break
-        return {"matches": matches, "inspected": inspected, "skipped": skipped,
-                "truncated": inspected < len(repo.files(change, side)) or len(matches) >= 80}
+                return repo.read(change, path, side, 1, 10000000)["content"].splitlines()
+            except DomainError as exc:
+                raise ValueError(str(exc)) from exc
+        result = search_files(repo.files(change, side), read_lines, args.get("query"),
+                              path=args.get("path"), case_sensitive=args.get("case_sensitive", False),
+                              offset=args.get("offset", 0), limit=args.get("limit", 80), check=check)
+        for match in result["matches"]:
+            match["side"] = side
+        return result
     raise DomainError("不支持的工具：" + str(name))
 
 def task_prompt(change, config):
@@ -179,7 +175,7 @@ def run_api(config, change, repo, event, deadline, emit):
             name = call.get("function", {}).get("name", "")
             try:
                 args = json.loads(call.get("function", {}).get("arguments", "{}"))
-                result = execute_tool(name, args, repo, change)
+                result = execute_tool(name, args, repo, change, lambda: check_cancel(event, deadline))
             except (ValueError, DomainError, TypeError) as exc:
                 result = {"error": str(exc)}
             emit({"type": "tool", "name": name, "arguments": call.get("function", {}).get("arguments"),
@@ -194,6 +190,9 @@ def cli_command(config, workspace, artifact):
     resolved = shutil.which(command) or (command if Path(command).is_file() else None)
     require(bool(resolved), "找不到 CLI：" + command + "；请安装或配置完整可执行文件路径")
     base = [str(resolved)]
+    snapshot_server = {"command": sys.executable, "args": ["-I", "-X", "utf8",
+        str(Path(__file__).with_name("snapshot_mcp.py").resolve()), "--workspace", str(workspace.resolve()),
+        "--audit", str((artifact/"snapshot-tools.jsonl").resolve())]}
     if os.name == "nt" and Path(resolved).suffix.lower() in (".cmd", ".bat", ".ps1"):
         # Invoke the npm entry point through Node rather than feeding user data to cmd.exe.
         package = "@openai/codex/bin/codex.js" if kind == "codex_cli" else "@anthropic-ai/claude-code/cli.js"
@@ -207,18 +206,23 @@ def cli_command(config, workspace, artifact):
                 "--output-schema", str(artifact / "schema.json"),
                 "--output-last-message", str(artifact / "answer.json")]
         settings={
-            "mcp_servers.reviewlab_snapshots.command":sys.executable,
-            "mcp_servers.reviewlab_snapshots.args":["-I","-X","utf8",str(Path(__file__).with_name("snapshot_mcp.py").resolve()),"--workspace",str(workspace.resolve()),"--audit",str((artifact/"snapshot-tools.jsonl").resolve())],
+            "mcp_servers.reviewlab_snapshots.command":snapshot_server["command"],
+            "mcp_servers.reviewlab_snapshots.args":snapshot_server["args"],
             "mcp_servers.reviewlab_snapshots.required":True,
-            "mcp_servers.reviewlab_snapshots.enabled_tools":["snapshot_list","snapshot_read","snapshot_search"],
+            "mcp_servers.reviewlab_snapshots.enabled_tools":["snapshot_list","snapshot_read","snapshot_search","snapshot_context"],
+            "features.shell_tool":False, "features.apps":False, "features.multi_agent":False,
+            "features.multi_agent_v2":False, "features.memories":False, "features.hooks":False,
+            "features.plugins":False, "features.remote_plugin":False, "features.browser_use":False,
+            "features.computer_use":False, "features.image_generation":False,
+            "web_search":"disabled",
         }
         for key,value in settings.items():args += ["-c",key+"="+json.dumps(value)]
     else:
         args = ["--print", "--output-format", "json", "--no-session-persistence",
-                "--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob",
+                "--tools", "", "--allowedTools", "mcp__reviewlab_snapshots__*",
                 "--permission-mode", "dontAsk", "--disable-slash-commands",
-                "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-                "--json-schema", json.dumps(FINDING_SCHEMA, separators=(",", ":"))]
+                "--setting-sources", "", "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {"reviewlab_snapshots": snapshot_server}}),
+                "--json-schema", json.dumps(config.get("_output_schema", FINDING_SCHEMA), separators=(",", ":"))]
     if kind == "claude_cli" and config.get("skip_safe_check") is True:
         args += ["--skip-safe-check"]
     if config.get("model"):
@@ -261,24 +265,73 @@ def cli_failure_message(kind, returncode, stdout_path):
             return f"CLI 退出码 {returncode}；模型服务当前容量不足，请稍后创建重试，或在模型接入中指定其他可用模型。详细错误位于 stdout.log。"
     return f"CLI 退出码 {returncode}；请查看运行详情中的 stdout.log 和 stderr.log"
 
-def run_cli(config, change, repo, workspace, artifact, event, deadline, emit):
-    repo.unpack(change, workspace)
-    artifact.mkdir(parents=True, exist_ok=True)
-    (artifact / "schema.json").write_text(json.dumps(FINDING_SCHEMA), encoding="utf-8")
-    command = cli_command(config, workspace, artifact)
-    prompt = (task_prompt(change, config) +
-              "\n\nYour working directory contains base/ and head/ snapshots and change.diff. "
-              "Read files only inside those two directories. Use no external sources or MCP tools. "
-              "You cannot execute tests in this read-only review. Return only the JSON result.")
-    if config["kind"] == "codex_cli":
-        prompt += ("\nThe reviewlab_snapshots MCP server exposes snapshot_list, snapshot_read, and snapshot_search. "
-                   "Use these read-only tools for all repository context. They read base/head directly without shell execution. "
-                   "Do not use shell commands to read snapshots. Before finalizing, read the relevant changed source with snapshot_read. "
-                   "If snapshot tools fail, explicitly report that review could not be completed; do not claim no defects.")
-    emit({"type": "cli_start", "kind": config["kind"], "model": config.get("model", "")})
+
+def windows_proxy_settings():
+    """Use the user's explicit system proxy only when no process proxy is configured."""
+    if os.name != "nt":
+        return {}
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Internet Settings") as key:
+            enabled = winreg.QueryValueEx(key, "ProxyEnable")[0]
+            value = winreg.QueryValueEx(key, "ProxyServer")[0]
+        if not enabled or not isinstance(value, str):
+            return {}
+        values = dict(part.split("=", 1) for part in value.split(";") if "=" in part)
+        if not values:
+            values = {"http": value, "https": value}
+        result = {}
+        for scheme in ("http", "https"):
+            address = values.get(scheme)
+            if address:
+                address = address if "://" in address else "http://" + address
+                parsed = urllib.parse.urlsplit(address)
+                if parsed.scheme in ("http", "https") and parsed.hostname:
+                    result[scheme.upper()+"_PROXY"] = address
+        return result
+    except (OSError, ValueError):
+        return {}
+
+
+def cli_environment():
     env = dict(os.environ)
     for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
         env.pop(key, None)
+    source = "process" if any(env.get(key) for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")) else "none"
+    if source == "none":
+        proxy = windows_proxy_settings()
+        if proxy:
+            env.update(proxy)
+            env.setdefault("NO_PROXY", "localhost,127.0.0.1,::1")
+            source = "windows_system"
+    return env, source
+
+
+def cli_timeout_message(stdout_path):
+    with stdout_path.open("rb") as output:
+        raw = output.read(2*1024*1024).decode("utf-8", errors="replace").lower()
+    if "request timed out" in raw and ("reconnecting" in raw or "transport" in raw):
+        return "模型服务连接持续超时，尚未返回审查结果；请检查 CLI 网络和代理。详细记录见 stdout.log。"
+    return "CLI 超过本阶段时间预算，尚未返回完整结果；已保留日志。"
+
+def run_cli(config, change, repo, workspace, artifact, event, deadline, emit):
+    repo.unpack(change, workspace)
+    if config.get("_context_index"):
+        (workspace / "context-index.json").write_text(json.dumps(config["_context_index"]), encoding="utf-8")
+    artifact.mkdir(parents=True, exist_ok=True)
+    (artifact / "schema.json").write_text(json.dumps(config.get("_output_schema", FINDING_SCHEMA)), encoding="utf-8")
+    command = cli_command(config, workspace, artifact)
+    prompt = (config.get("_task_prompt") or task_prompt(change, config)) + (
+              "\n\nYour working directory contains base/ and head/ snapshots and change.diff. "
+              "Read files only inside those two directories. Use no external sources or unrelated MCP tools. "
+              "You cannot execute tests in this read-only review. Return only the JSON result.")
+    if config["kind"] in ("codex_cli", "claude_cli"):
+        prompt += ("\nThe reviewlab_snapshots MCP server exposes snapshot_list, snapshot_read, snapshot_search, and snapshot_context. "
+                   "Use these read-only tools for all repository context. They read base/head directly without shell execution. "
+                   "Do not use shell commands to read snapshots. Before finalizing, read the relevant changed source with snapshot_read. "
+                   "If snapshot tools fail, explicitly report that review could not be completed; do not claim no defects.")
+    env, proxy_source = cli_environment()
+    emit({"type": "cli_start", "kind": config["kind"], "model": config.get("model", ""), "proxy_source": proxy_source})
     stdout_path, stderr_path = artifact / "stdout.log", artifact / "stderr.log"
     process = None
     try:
@@ -294,6 +347,8 @@ def run_cli(config, change, repo, workspace, artifact, event, deadline, emit):
                 time.sleep(0.2)
             if process.returncode != 0:
                 raise DomainError(cli_failure_message(config["kind"], process.returncode, stdout_path))
+    except TimeoutError as exc:
+        raise TimeoutError(cli_timeout_message(stdout_path)) from exc
     finally:
         if process is not None:
             if process.poll() is None:
@@ -338,4 +393,12 @@ def run_cli(config, change, repo, workspace, artifact, event, deadline, emit):
         usage = payload.get("usage", {})
         if "total_cost_usd" in payload:
             usage["reported_cost_usd"] = payload["total_cost_usd"]
+    if context_access is None:
+        audit_path = artifact / "snapshot-tools.jsonl"
+        accesses = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()] if audit_path.is_file() else []
+        source_reads = sum(item.get("ok") and item.get("tool") == "snapshot_read" and item.get("returned_lines", 0) > 0 for item in accesses)
+        context_access = {"mode": "snapshot_mcp", "source_read_calls": source_reads, "tool_calls": len(accesses)}
+        emit({"type": "snapshot_context", **context_access})
+    if config.get("_require_source_read"):
+        require(context_access["source_read_calls"] > 0, "本阶段未通过快照工具读取源码，无法确认审查已完成")
     return {"raw": content, "usage": usage, "context_access":context_access}

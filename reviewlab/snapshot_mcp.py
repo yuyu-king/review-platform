@@ -6,6 +6,11 @@ import json
 import sys
 from pathlib import Path
 
+# The executable is launched with -I; import only our installed, trusted module directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from context_search import search_files
+from index_query import query_index
+
 MAX_FILE_BYTES = 2 * 1024 * 1024
 
 def tool(name, description, properties, required):
@@ -15,7 +20,11 @@ SIDE={"type":"string","enum":["base","head"]}
 TOOLS=[
     tool("snapshot_list","List recorded repository files; only base/head snapshots are accessible.",{"side":SIDE,"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":500}},["side"]),
     tool("snapshot_read","Read source lines with exact snapshot line numbers. Use this instead of shell commands.",{"side":SIDE,"path":{"type":"string"},"start":{"type":"integer","minimum":1},"count":{"type":"integer","minimum":1,"maximum":1000}},["side","path"]),
-    tool("snapshot_search","Search literal text in snapshot source files; returns file paths and line numbers.",{"side":SIDE,"query":{"type":"string","minLength":1,"maxLength":200},"path":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}},["side","query"])]
+    tool("snapshot_search","Paginated literal search. path accepts a relative glob; follow next_offset until null.",{"side":SIDE,"query":{"type":"string","minLength":1,"maxLength":300},"path":{"type":"string"},"case_sensitive":{"type":"boolean"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}},["side","query"])]
+TOOLS.append(tool("snapshot_context","Query Java declarations and one-hop static relationships; unresolved is not absent.",
+    {"side":SIDE,"operation":{"type":"string","enum":["definitions","at_line","incoming","outgoing","tests"]},
+     "path":{"type":"string"},"line":{"type":"integer"},"symbol_id":{"type":"string"},"query":{"type":"string"},
+     "offset":{"type":"integer"},"limit":{"type":"integer"}},["side","operation"]))
 
 def integer(value, low, high):
     if type(value) is not int or not low <= value <= high: raise ValueError("Invalid range")
@@ -64,24 +73,18 @@ class SnapshotTools:
         elif name=="snapshot_read":
             lines=self.text(side,args["path"]);start=integer(args.get("start",1),1,10000000);count=integer(args.get("count",250),1,1000)
             result={"path":args["path"],"side":side,"total_lines":len(lines),"start_line":start,"lines":[{"line":i+1,"text":line} for i,line in enumerate(lines) if start-1<=i<start-1+count]}
+        elif name=="snapshot_context":
+            index_path=self.workspace/"context-index.json"
+            if index_path.is_symlink():raise ValueError("Invalid index path")
+            index=json.loads(index_path.read_text(encoding="utf-8")) if index_path.is_file() else {"status":"unavailable","limitations":["No Java index; use text search."]}
+            result=query_index(index,side,args["operation"],**{k:v for k,v in args.items() if k not in ("side","operation")})
         else:
-            query=args["query"]
-            if not isinstance(query,str) or not 1<=len(query)<=200:raise ValueError("Invalid literal query")
-            limit=integer(args.get("limit",50),1,100);matches=[];truncated=False
-            paths=[args["path"]] if args.get("path") else self.files(side)
-            if args.get("path"):self.file(side,args["path"])
-            for path in paths:
-                try:lines=self.text(side,path)
-                except ValueError:continue
-                for i,line in enumerate(lines,1):
-                    if query in line:
-                        if len(matches)==limit:truncated=True;break
-                        matches.append({"path":path,"line":i,"text":line[:2000]})
-                if truncated:break
-            result={"matches":matches,"truncated":truncated}
+            result=search_files(self.files(side),lambda path:self.text(side,path),args["query"],
+                                path=args.get("path"),case_sensitive=args.get("case_sensitive",False),
+                                offset=args.get("offset",0),limit=args.get("limit",80))
         if self.audit:
             with self.audit.open("a",encoding="utf-8") as out:
-                out.write(json.dumps({"tool":name,"side":side,"path":args.get("path"),"returned_lines":len(result.get("lines",[])),"matches":len(result.get("matches",[])),"ok":True})+"\n")
+                out.write(json.dumps({"tool":name,"side":side,"path":args.get("path"),"start":args.get("start"),"count":args.get("count"),"offset":args.get("offset",0),"returned_lines":len(result.get("lines",[])),"matches":len(result.get("matches",[])),"truncated":result.get("truncated",False),"skipped":result.get("skipped",[]),"ok":True})+"\n")
         return result
 
     def handle(self, request):
@@ -100,6 +103,9 @@ class SnapshotTools:
                 result=self.call(params.get("name"),params.get("arguments",{}))
                 response["result"]={"content":[{"type":"text","text":json.dumps(result,ensure_ascii=False)}],"isError":False}
             except (ValueError,OSError) as exc:
+                if self.audit:
+                    with self.audit.open("a",encoding="utf-8") as out:
+                        out.write(json.dumps({"tool":params.get("name"),"ok":False,"error":str(exc)})+"\n")
                 response["result"]={"content":[{"type":"text","text":str(exc)}],"isError":True}
         else:response["error"]={"code":-32601,"message":"Method not found"}
         return response

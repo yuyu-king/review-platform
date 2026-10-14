@@ -145,7 +145,44 @@ class DatasetEngine:
                 coverage = "partial"
             sample.update(status="reviewed", scope_note=note,
                           coverage=coverage, reviewed_at=now(), revision=sample["revision"]+1)
+            if sample.get("benchmark"):
+                sample["benchmark"]["human_review_status"] = "reviewed"
             return self.store.put("samples", sample)
+
+    def import_benchmark(self, manifest):
+        require(isinstance(manifest, dict) and manifest.get("schema_version") == 1, "基准清单版本不支持")
+        cases = manifest.get("cases")
+        require(isinstance(cases, list) and 0 < len(cases) <= 100, "基准清单应包含 1–100 个案例")
+        groups = {}
+        for case in cases:
+            meta = case.get("benchmark", {})
+            group = text(meta.get("root_cause_group"), "根因分组", 200)
+            split = meta.get("split")
+            require(split in ("development", "holdout"), "基准样本必须指定数据划分")
+            require(group not in groups or groups[group] == split, "同根因不能跨开发集和保留集")
+            groups[group] = split
+            require(meta.get("role") in ("defect", "control"), "样本角色不合法")
+        imported = []
+        # Import is resumable: successful drafts remain if a later snapshot cannot be read.
+        for case in cases:
+            signature = digest(case)
+            existing = next((s for s in self.store.list("samples") if s.get("benchmark_import_hash") == signature), None)
+            if existing:
+                imported.append(existing["id"])
+                continue
+            sample = self.import_sample(case)
+            change = self.store.get("changes", sample["change_id"])
+            candidates = []
+            for raw in case.get("proposed_references", []):
+                finding = self.repositories.validate_finding(change, normalize_finding(raw))
+                candidates.append({"id": uid("candidate"), "original_finding": copy.deepcopy(finding),
+                                   "finding": finding, "source": "benchmark_proposal", "source_run_ids": [],
+                                   "status": "pending", "reason": "基准草稿，需人工核验；未自动确认为参考答案。", "revision_ids": []})
+            metadata = {**case["benchmark"], "case_id": case.get("case_id"), "human_review_status": "pending"}
+            self.store.update("samples", sample["id"], {"candidates": candidates, "benchmark": metadata,
+                                                        "benchmark_import_hash": signature})
+            imported.append(sample["id"])
+        return {"sample_ids": imported, "status": "awaiting_human_review"}
 
     def freeze(self, payload):
         with self.store.lock:
@@ -160,6 +197,12 @@ class DatasetEngine:
             for key in selected:
                 sample = self.store.get("samples", key)
                 require(sample["status"] == "reviewed", "冻结前所有样本都必须完成审核")
+                benchmark = sample.get("benchmark")
+                if benchmark:
+                    require(benchmark["split"] == payload.get("split", "development"), "基准样本的数据划分与冻结版本不一致")
+                    for old in self.store.list("dataset_versions"):
+                        require(not any(s.get("benchmark", {}).get("root_cause_group") == benchmark["root_cause_group"] and
+                                        old["split"] != benchmark["split"] for s in old["samples"]), "同根因不能跨开发集和保留集")
                 change = self.store.get("changes", sample["change_id"])
                 for side in ("base", "head"):
                     meta = self.repositories.manifest(change["repository_id"], self.repositories.commit(change, side))
@@ -168,6 +211,7 @@ class DatasetEngine:
                     "sample_id": sample["id"], "change_id": sample["change_id"], "title": sample["title"],
                     "annotation_revision": sample["revision"], "coverage": sample["coverage"],
                     "scope_note": sample["scope_note"], "annotations": copy.deepcopy(sample["candidates"]),
+                    "benchmark": copy.deepcopy(benchmark) if benchmark else {},
                     "references": [copy.deepcopy(c["finding"]) for c in sample["candidates"]
                                    if c["status"] == "confirmed"]
                 })

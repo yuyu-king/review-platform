@@ -124,6 +124,8 @@ def adjudicate(evaluation, finding_id, decision, reference_id=None, reason="", a
                source="human", actor=actor, decided_at=now())
     result.update(id=uid("eval"), parent_evaluation_id=evaluation["id"], created_at=now(),
                   metrics=metrics(result["rows"], result["references"]))
+    if decision == "matched":
+        result["miss_diagnostics"] = [d for d in result.get("miss_diagnostics", []) if d["reference_id"] != reference_id]
     return result
 
 def aggregate(evaluations):
@@ -139,4 +141,14 @@ def aggregate(evaluations):
     totals["provisional"] = totals["unresolved"] > 0
     p, r = totals["precision"], totals["recall"]
     totals["f1"] = (round(2*p*r/(p+r), 6) if p is not None and r is not None and p+r else (0 if p == 0 and r is not None else None))
+    totals["breakdown"] = {}
+    for field in ("category", "severity", "context_level"):
+        result = totals["breakdown"][field] = {}
+        for ev in evaluations:
+            for key, value in ev["metrics"].get("breakdown", {}).get(field, {}).items():
+                entry = result.setdefault(key, {"matched": 0, "total": 0})
+                entry["matched"] += value["matched"]
+                entry["total"] += value["total"]
+        for value in result.values():
+            value["recall"] = ratio(value["matched"], value["total"])
     return totals

@@ -6,6 +6,8 @@
 
 本项目是全新实现，不依赖或修改相邻的旧项目。
 
+新增可选的四阶段深度审查、Java 静态索引、项目资料、策略对照实验和容器验证入口。默认仍为单轮审查，API 原有行为兼容。启用方式、30 个 Java 基准草稿及尚待真实模型验证的边界见 [深度审查指南](docs/deep-review.md)。
+
 ## 启动
 
 需要 Python 3.11+ 与 Git。运行时只用 Python 标准库，无需安装 npm 包或 Python 第三方依赖。
@@ -83,7 +85,7 @@ REVIEW_API_KEY=your-provider-key
 
 需要本机安装并登录 Claude Code。默认从 PATH 查找 `claude`，也可配置完整路径与模型。
 
-使用非交互 print、结构化 JSON、Read/Grep/Glob 工具、dontAsk 权限模式，关闭会话持久化、项目配置、Slash commands 和外部 MCP。常见 Windows npm 安装会通过 Node 启动包入口，避免把 Prompt 拼接进 shell 命令。
+使用非交互 print、结构化 JSON、dontAsk 权限模式，禁用原生工具，只允许平台提供的快照 MCP；关闭会话持久化、项目配置、Slash commands 和其他 MCP。常见 Windows npm 安装会通过 Node 启动包入口，避免把 Prompt 拼接进 shell 命令。
 
 **CLI 隔离边界**：每次运行都有独立输入目录，只有 base/head 代码与 diff，平台不会传入人工标注、标准答案或其他 Reviewer 输出。CLI 的只读策略不等于容器级文件读取隔离；若需要对不可信 Agent 强制阻止读取宿主机其他文件，应增加容器或专用 OS 用户。当前版本面向可信本地使用，不提供远程多租户服务。
 
@@ -121,7 +123,7 @@ CLI 接入参数和解析已通过本地子进程测试；本次开发未消耗�
 ## 验证
 
 ```powershell
-python -m unittest discover -s tests -v
+python -m unittest discover -s tests -t . -v
 ```
 
 测试使用临时 Git 仓库、本地 HTTP 网关与模拟 / 本地 CLI 子进程，不使用真实密钥或模型。
@@ -148,12 +150,14 @@ CLI 实际参数同时以本机安装版本的 `--help` 为准。
 
 ### Codeagent（Claude Code 兼容 CLI）
 
-接入方式选择 Claude CLI，填写 `codeagent.exe` 的完整路径。如果 stderr 明确提示 `pass --skip-safe-check to silence this warning`，勾选 **Codeagent：跳过启动安全检查** 并保存，再创建新的运行。该开关仅给此接入传入 `--skip-safe-check`，默认关闭；CLI 的 Read/Grep/Glob 工具限制仍保留。实际改造版 CLI 需在安装机器上验证。
+接入方式选择 Claude CLI，填写 `codeagent.exe` 的完整路径。如果 stderr 明确提示 `pass --skip-safe-check to silence this warning`，勾选 **Codeagent：跳过启动安全检查** 并保存，再创建新的运行。该开关仅给此接入传入 `--skip-safe-check`，默认关闭；原生工具禁用及快照 MCP 限制仍保留。改造版 CLI 必须支持这些参数，不支持时明确失败；需在安装机器上验证。
 
 Diff 目录树会合并无文件、无分叉的连续目录，例如 `src/main/java/`；含文件或多个子目录的位置保留层级。
 
 ### Codex CLI 快照读取
 
-Codex CLI 通过每次运行独立的只读 MCP 服务列出、搜索和读取 `base/`、`head/` 快照，保留 `--sandbox read-only`。MCP 服务启动失败时必须停止运行；源码读取遇到策略阻止且只有空结果时，平台记录为失败，不把它当成没有缺陷。运行详情显示源码读取次数，`snapshot-tools.jsonl` 记录读取路径与范围计数，不记录答案或标注。
+两种 CLI 均通过每次运行独立的只读 MCP 服务列出、搜索和读取 `base/`、`head/` 快照。Codex 保留 `--sandbox read-only`，关闭 shell、应用、插件、浏览器、记忆及子代理能力；Claude 禁用原生工具，只注册平台 MCP。深度审查的理解、发现和复核阶段未实际读取源码时明确失败；读取次数仅用于诊断，不代表审查充分。`snapshot-tools.jsonl` 记录读取路径、范围及失败，不记录答案或标注。
+
+工具开关依据 [OpenAI 官方功能配置](https://learn.chatgpt.com/docs/config-file/config-basic) 与 [Claude CLI 参数](https://code.claude.com/docs/en/cli-reference)。已核对本机 CLI 参数；真实模型审查仍需对照验收。
 
 配置方式参考 [OpenAI 官方 MCP 文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)。该服务只提供快照访问，不能执行命令、写文件或读取宿主机其他路径。

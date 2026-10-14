@@ -6,6 +6,7 @@ const check=(name,label,value=true,note="")=>'<label class="check"><input type="
 const grid=(a,b)=>'<div class="grid-two">'+a+b+'</div>';
 const note=value=>'<div class="form-note">'+h(value)+'</div>';
 const reviewerOptions=d=>d.reviewer_versions.filter(r=>!r.deleted_at).map(r=>[r.id,r.config.name+" · "+(r.config.model||labels[r.config.kind])+" · "+short(r.id)]);
+const strategyOptions=d=>(d.review_strategies||[{id:"baseline-v1",name:"单轮审查"}]).map(s=>[s.id,s.name]);
 const judgeOptions=d=>[["","保守规则匹配 + 人工裁决"],...d.reviewer_versions.filter(r=>!r.deleted_at&&r.config.kind==="openai_compatible").map(r=>[r.id,"语义 Judge："+r.config.name+" · "+short(r.id)])];
 export function evidenceFields(e={},i=0) {
   return '<div class="evidence-fields" data-evidence-index="'+i+'">'+grid(field("ep_"+i,"证据文件路径",e.path||""),select("es_"+i,"版本侧",[["head","Head · 变更后"],["base","Base · 变更前"]],e.side||"head"))+
@@ -13,6 +14,14 @@ export function evidenceFields(e={},i=0) {
 }
 export function formDefinition(type,ctx) {
   const d=ctx.state.data;
+  if(type==="import-benchmark")return {title:"导入基准草稿",submit:"导入为待审核样本",html:
+    note("导入准备脚本生成的 manifest.json。候选保持待审核，开发集与保留集按根因分组；不会自动冻结或确认答案。")+
+    field("manifest","基准清单","","file")};
+  if(type==="project-knowledge")return {title:"发布项目审查资料",submit:"发布新版本",html:
+    field("name","资料名称")+select("repository_id","仓库",[...new Map(d.changes.map(c=>[c.repository_id,c.repository_name])).entries()])+
+    field("path_glob","适用路径","*")+area("content","模块说明、业务不变量或接口约束")+
+    field("source","业务规则来源","","text","只填写项目需求或既有约定，禁止填写保留集答案与事后修复提示。")+
+    check("confirmed","我已核实这些项目约束，且未包含评测参考答案",false)};
   if (type==="import-sample") return {title:"导入代码变更",submit:"导入并保留快照",html:
     note("只读取 Git 数据，不切换原仓库分支。代码快照会独立保存，之后不依赖原仓库路径。")+
     field("title","样本名称","","text","可留空，自动使用仓库与 commit 范围命名。")+
@@ -26,7 +35,7 @@ export function formDefinition(type,ctx) {
     grid(field("name","数据集名称","review-bench"),field("version","版本号","v1.0"))+
     select("split","数据用途",[["development","开发集 · 用于调优"],["holdout","保留测试集 · 避免反复调优"]])+
     area("description","版本说明")+'<div class="field-label">选择已审核样本</div><br>'+
-    (d.samples.filter(s=>s.status==="reviewed").map(s=>'<label class="check"><input type="checkbox" name="sample_ids" value="'+h(s.id)+'" checked><span>'+h(s.title)+'<small>'+s.candidates.filter(c=>c.status==="confirmed").length+' 条确认问题 · '+h(s.coverage==="partial"?"部分覆盖":"已审核声明范围")+'</small></span></label>').join("")||'<p class="muted-note">没有已审核样本。请先完成至少一个样本的人工审核。</p>')};
+    (d.samples.filter(s=>s.status==="reviewed").map(s=>'<label class="check"><input type="checkbox" name="sample_ids" data-split="'+h(s.benchmark?.split||"all")+'" value="'+h(s.id)+'" checked><span>'+h(s.title)+'<small>'+s.candidates.filter(c=>c.status==="confirmed").length+' 条确认问题 · '+h(s.coverage==="partial"?"部分覆盖":"已审核声明范围")+'</small></span></label>').join("")||'<p class="muted-note">没有已审核样本。请先完成至少一个样本的人工审核。</p>')};
   if(type==="merge-candidates") {
     const source=ctx.candidate;
     const choices=ctx.sample.candidates.filter(c=>c.id!==source.id&&c.status==="confirmed"&&c.finding.path===source.finding.path&&c.finding.side===source.finding.side);
@@ -70,8 +79,10 @@ export function formDefinition(type,ctx) {
     note("运行使用固定代码快照。AI 预标注的结果只会进入候选列表，仍需人工确认。")+
     select("change_id","代码变更",d.changes.map(c=>[c.id,c.title]),ctx.changeId||"")+
     select("reviewer_version_id","模型接入",reviewerOptions(d),ctx.reviewerId||"")+
+    select("strategy_id","审查策略",strategyOptions(d),"baseline-v1")+
+    '<details><summary>项目资料（选填）</summary>'+select("knowledge_version_id","已确认资料版本",[["","不使用"],...(d.project_knowledge||[]).map(k=>[k.id,k.name])])+note("仅支持深度策略，资料必须属于同一仓库；每次运行固定其版本。")+'</details>'+
     select("purpose","用途",[["standalone","独立 Review"],["annotation","AI 预标注 → 数据集候选"]],ctx.purpose||"standalone")+
-    '<p class="muted-note">API / CLI 会实际调用已配置的模型；使用所选 Reviewer 的时间和输出预算。</p>'};
+    '<p class="muted-note">深度审查仅支持 CLI，默认 20 分钟，分阶段发现并独立复核；单轮使用模型接入的预算。均会实际调用已配置模型。</p>'};
   if (type==="delete-reviewer") return {title:"删除模型接入",submit:"删除",html:
     note("删除「"+ctx.reviewer.config.name+"」后，该接入将从列表和运行选项中移除。已有运行记录及结果会保留。")};
   if (type==="reviewer") {
@@ -108,10 +119,16 @@ export function formDefinition(type,ctx) {
     select("dataset_version_id","冻结数据集",d.dataset_versions.map(v=>[v.id,v.name+" / "+v.version+" · "+v.samples.length+" 样本"]))+
     '<div class="field-label">Reviewer 版本（可多选）</div><br>'+
     d.reviewer_versions.filter(r=>!r.deleted_at).map(r=>'<label class="check"><input name="reviewer_version_ids" type="checkbox" value="'+h(r.id)+'"><span>'+h(r.config.name)+'<small>'+h(r.config.model||labels[r.config.kind])+' · '+h(short(r.id))+'</small></span></label>').join("")+
-    grid(field("repeats","每个组合重复运行次数",1,"number"),select("comparison_type","实验目的",[["system","完整系统对比"],["controlled","受控变量实验"]]))+
+    '<div class="field-label">审查策略（可多选；深度策略仅支持 CLI）</div>'+strategyOptions(d).map(([id,name])=>'<label class="check"><input name="strategy_ids" type="checkbox" value="'+h(id)+'" '+(id==="baseline-v1"?'checked':'')+'><span>'+h(name)+'</span></label>').join("")+
+    '<details><summary>增加项目资料对照（可选）</summary><p>为数据集的每个仓库选择一个已确认版本；额外运行带资料的深度策略，与不带资料的策略对照。</p>'+(d.project_knowledge||[]).map(k=>'<label class="check"><input name="knowledge_version_ids" type="checkbox" value="'+h(k.id)+'"><span>'+h(k.name)+'</span></label>').join('')+'</details>'+
+    grid(field("repeats","每个组合重复运行次数",3,"number"),select("comparison_type","实验目的",[["system","完整系统对比"],["controlled","受控变量实验"]]))+
+    field("timeout_seconds","各策略统一时间预算（秒）",1200,"number","策略对照默认固定为 20 分钟，避免把额外预算误认为策略收益。")+
     select("judge_reviewer_version_id","匹配方式",judgeOptions(d))+
     area("control_note","实验说明与受控条件","","比较模型时记录固定的 Prompt、工具和预算；比较工作流时记录固定的模型。")+
-    note("本操作会实际执行所有样本 × Reviewer × 重复次数的组合，可在报告页取消。")};
+    note("本操作会实际执行所有样本 × 模型接入 × 策略 × 重复次数的组合，可在报告页取消。")};
+  if(type==="diagnose-miss") return {title:"记录漏报归因",submit:"保存评分修订",html:
+    select("cause","原因",[["unknown","原因未知"],["context_missing","上下文未获取"],["behavior_misunderstood","行为理解错误"],["not_discovered","未生成候选"],["verifier_loss","复核误杀"],["budget_or_tool_failure","预算或工具失败"]])+
+    area("reason","依据","","请引用源码、阶段候选或工具记录；读取次数本身不能证明漏报原因。")};
   if (type==="adjudicate") {
     const e=ctx.evaluation,row=e.rows.find(r=>r.finding_id===ctx.findingId);
     return {title:"人工裁决 Review 结果",submit:"保存为新评分修订",html:

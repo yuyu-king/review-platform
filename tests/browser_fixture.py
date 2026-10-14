@@ -54,10 +54,26 @@ gateway = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
 server = WorkbenchServer(("127.0.0.1", 4318), platform)
 thread = threading.Thread(target=gateway.serve_forever, daemon=True)
 thread.start()
+deep_fixture = {}
+if os.environ.get("REVIEWLAB_DEEP_FIXTURE") == "1":
+    from unittest.mock import patch
+    from .test_deep_review import stage_outputs
+    sample = platform.datasets.import_sample({"repository_path": str(repo), "base_commit": base, "head_commit": head})
+    change = platform.store.get("changes", sample["change_id"])
+    reviewer = platform.reviews.create_reviewer({"name": "Mock CLI", "kind": "claude_cli"})
+    run = platform.reviews.create_run({"change_id": change["id"], "reviewer_version_id": reviewer["id"], "strategy_id": "deep-v1"}, submit=False)
+    outputs = stage_outputs()
+    outputs["understand"]["tasks"][0]["paths"] = change["changed_files"]
+    def fake_cli(config, change, repo, workspace, artifact, *args):
+        return {"raw": json.dumps(outputs[artifact.name]), "usage": {"input_tokens": 5}}
+    with patch("reviewlab.strategies.run_cli", side_effect=fake_cli):
+        completed = platform.reviews.perform(run["id"])
+    assert completed["status"] == "succeeded", completed
+    deep_fixture = {"deep_run_id": run["id"], "sample_id": sample["id"]}
 (root/"browser-fixture.json").write_text(json.dumps({
     "pid": os.getpid(), "repository_path": str(repo), "base": base, "head": head,
     "url": "http://localhost:4318", "api_url": f"http://127.0.0.1:{gateway.server_port}/v1",
-    "finding": RAW
+    "finding": RAW, **deep_fixture
 }), encoding="utf-8")
 print("Browser fixture ready on :4318", flush=True)
 try:

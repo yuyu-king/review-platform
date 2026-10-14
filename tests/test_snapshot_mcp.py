@@ -66,5 +66,14 @@ class SnapshotToolTests(unittest.TestCase):
         self.assertTrue(any(arg=="mcp_servers.reviewlab_snapshots.required=true" for arg in command))
         self.assertEqual(command[-1],"-")
         self.assertNotIn("--dangerously-bypass-approvals-and-sandbox",command)
+        self.assertIn("features.shell_tool=false", command)
+        self.assertIn('web_search="disabled"', command)
+        self.assertIn("features.plugins=false", command)
+        with patch("reviewlab.adapters.shutil.which",return_value="claude.exe"):
+            command=cli_command({"kind":"claude_cli"},self.root,self.root/"artifact")
+        self.assertEqual(command[command.index("--tools")+1], "")
+        self.assertEqual(command[command.index("--allowedTools")+1], "mcp__reviewlab_snapshots__*")
+        config=json.loads(command[command.index("--mcp-config")+1])
+        self.assertEqual(set(config["mcpServers"]), {"reviewlab_snapshots"})
 
 if __name__=="__main__":unittest.main()

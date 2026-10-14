@@ -1,4 +1,5 @@
 import {renderDiff} from "./diff-view.js";
+import {deepReviewDetails,reviewScopeDetails,strategyComparisons} from "./deep-review.js";
 import {h, percent, time, short, find, labels, badge, button} from "./api.js";
 const active = x => ["queued","running"].includes(x.status);
 const b = (action,label,id="",style="secondary") => button(action,label,id ? 'data-id="'+h(id)+'"' : "",style);
@@ -39,10 +40,10 @@ export function datasets(state) {
   const rows=d.samples.map(s=>{
     const c=find(d,"changes",s.change_id);
     const confirmed=s.candidates.filter(x=>x.status==="confirmed").length;
-    return navigateRow("sample/"+s.id,[titleCell(s.title,c?.repository_name),'<span class="mono">'+h(c?.resolved_diff_base_commit.slice(0,8))+' → '+h(c?.head_commit.slice(0,8))+'</span>',badge(s.status),s.candidates.length+' / '+confirmed,time(s.created_at)]);
+    return navigateRow("sample/"+s.id,[titleCell(s.title,(c?.repository_name||'')+(s.benchmark?' · '+(s.benchmark.split==='holdout'?'保留集':'开发集')+' · '+(s.benchmark.role==='control'?'目标缺陷对照':'缺陷草稿'):'')),'<span class="mono">'+h(c?.resolved_diff_base_commit.slice(0,8))+' → '+h(c?.head_commit.slice(0,8))+'</span>',badge(s.status),s.candidates.length+' / '+confirmed,time(s.created_at)]);
   }).join("");
   const versions=d.dataset_versions.map(v=>'<tr><td>'+titleCell(v.name,v.version)+'</td><td>'+v.samples.length+'</td><td>'+v.samples.reduce((n,s)=>n+s.references.length,0)+'</td><td>'+h(v.split==="holdout"?"保留测试集":"开发集")+'</td><td class="mono">'+h(v.content_hash.slice(0,10))+'</td><td><a class="button small" href="/api/datasets/'+h(v.id)+'/export">导出清单</a></td></tr>').join("");
-  return heading("DATASET ENGINE","数据集","采集真实变更，审核候选问题，再发布可复现的冻结版本。",b("freeze-dataset","冻结数据集")+b("import-sample","+ 导入代码变更","","primary"))+
+  return heading("DATASET ENGINE","数据集","采集真实变更，审核候选问题，再发布可复现的冻结版本。",b("import-benchmark","导入基准草稿")+b("freeze-dataset","冻结数据集")+b("import-sample","+ 导入代码变更","","primary"))+
     panel("代码变更样本",d.samples.length+" SAMPLES",d.samples.length?table(["样本","比较范围","状态","候选 / 确认","创建时间"],rows):empty("从一项真实变更开始","输入本地 Git 仓库路径和两个 commit ID。导入会保留代码快照，不切换原仓库分支。","import-sample","导入第一个样本"))+
     panel("冻结版本","IMMUTABLE RELEASES",versions?table(["数据集 / 版本","样本","参考问题","用途","内容指纹",""],versions):empty("尚未发布数据集","完成样本审核后，将一组样本和标注冻结为一个版本。"));
 }
@@ -100,24 +101,28 @@ export function run(state) {
   const runError=capacityFailure?"模型服务当前容量不足，请稍后重新审查或更换模型。详细错误见运行详情中的 stdout.log。":r.error;
   const changeBrief=r.change_summary||'本次涉及 '+c.changed_files.length+' 个文件：'+c.changed_files.map(path=>path.split('/').pop()).join('、')+'。';
   const findings=sample?candidates.map((item,i)=>findingCard(item.finding,candidateActions(item,sample.candidates),i+1)).join(""):
-    r.findings.map((f,i)=>findingCard(f,"",i+1)).join("");
+    r.findings.map((f,i)=>findingCard(f,reviewer?.config.kind!=="openai_compatible"?'<details><summary>执行验证（可选）</summary><p>使用单独预算生成测试，并在配置好的固定容器镜像中比较 Base 与 Head；环境不可用时保持禁用。</p>'+b("verify-finding","生成最小复现并验证",f.id,"small")+b("verify-existing-tests","运行已有 Maven 测试",f.id,"small")+'</details>':"",i+1)).join("");
   return '<div class="review-workspace"><a class="back-link" href="#/reviews">← Review</a>'+
     heading("",r.purpose==="annotation"?"审核 AI 意见":"审查结果",c.repository_name+' · '+c.resolved_diff_base_commit.slice(0,8)+' → '+c.head_commit.slice(0,8)+' · '+(reviewer?.config.name||'Reviewer'),actions)+
     (runError?'<div class="notice error">'+h(runError)+'</div>':"")+
     (active(r)?'<div class="notice">正在审查，完成后自动显示结果。</div>':"")+
     '<section class="review-overview"><div class="section-title"><h2>审查概览</h2>'+badge(r.status)+'</div><h3>改动简要</h3><p>'+h(changeBrief)+'</p>'+
     (r.summary?'<h3>AI 审查结论</h3><p>'+h(r.summary)+'</p>':"")+'</section>'+
+    (r.coverage_limits?.length?'<div class="notice">'+h(r.status==="succeeded"?'本次为源码审查，尚未执行测试或最小复现。覆盖说明可在下方展开查看。':'本次审查未完整完成，请查看错误提示与覆盖说明。')+'</div>':"")+
     '<details id="review-code" class="review-disclosure"><summary>查看代码变更 <span>'+c.changed_files.length+' 个文件</span></summary>'+codePane(state,c)+'</details>'+
     '<section id="run-findings" tabindex="-1"><div class="section-title"><h2>AI 意见 <span class="subtle">'+(sample?candidates.length:r.findings.length)+'</span></h2>'+
     (sample&&r.status==="succeeded"?'<span class="muted-note">'+(pending?'待审核 '+pending+' 条':'本次意见已审核')+'</span>':"")+'</div>'+
     (/snapshot file reads were blocked/i.test(r.summary||"")?'<div class="notice error">源码读取受阻，本次审查覆盖不足，请重新审查。</div>':"")+
     (findings||empty(active(r)?"正在审查代码":sample&&r.findings.length?"本次意见已从候选中排除":r.status==="succeeded"?"没有报告问题":"尚无有效结果",sample&&r.findings.length?"原始输出可在运行详情中查看。":r.status==="succeeded"?"AI 未报告有证据支持的问题。":""))+'</section>'+
+    reviewScopeDetails(r,d.verifications||[])+
+    deepReviewDetails(r)+
+    ((d.verifications||[]).filter(v=>v.review_run_id===r.id).map(v=>'<details class="review-disclosure"><summary>执行验证 · '+h({queued:'等待执行',running:'执行中',observed_regression:'观察到前后行为回归（需核实断言）',inconclusive:'未得到明确结论',incomplete:'未完成验证',cancelled:'已取消',interrupted:'已中断'}[v.status]||v.status)+'</summary><div class="diagnostics-body">'+(active(v)?b('cancel-verification','取消验证',v.id,'small'):'')+'<p>'+h(v.error||v.note||'')+'</p><pre class="log">'+h(JSON.stringify({probe:v.probe,results:v.results},null,2))+'</pre></div></details>').join(''))+
     '<details id="run-diagnostics" class="review-disclosure"><summary>运行详情与工具调用</summary><div class="diagnostics-body"><div class="detail-meta"><span>耗时 '+h(r.duration_seconds==null?'—':r.duration_seconds+'s')+'</span><span>Token '+((r.input_tokens||0)+(r.output_tokens||0))+'</span><span>成本 '+(r.cost_usd==null?'未提供':'$'+r.cost_usd.toFixed(5))+'</span><span class="mono">'+h(r.id)+'</span></div>'+
     (r.context_access?'<p>工具调用：'+r.context_access.source_read_calls+' 次源码读取 · '+r.context_access.tool_calls+' 次只读工具调用</p>':"")+
     Object.entries(artifacts).map(([name,value])=>'<details><summary>'+h(name)+'</summary><pre class="log">'+h(value)+'</pre></details>').join("")+'</div></details></div>';
 }
 export function reviewers(state) {
-  return heading("PROVIDERS & REVIEWERS","模型与接入","管理 API 与 CLI 接入，支持直接修改和删除。",b("new-reviewer","+ 新增接入","","primary"))+
+  return heading("PROVIDERS & REVIEWERS","模型与接入","管理 API 与 CLI 接入，支持直接修改和删除。",b("project-knowledge","发布项目资料")+b("new-reviewer","+ 新增接入","","primary"))+
     '<div class="notice">支持 Codex CLI、Claude CLI 和 OpenAI Chat Completions 格式兼容 API。CLI 使用本机登录状态；API 密钥仅从服务端环境变量读取。</div>'+
     '<div class="reviewer-grid">'+state.data.reviewer_versions.filter(r=>!r.deleted_at).map(r=>{
       const c=r.config;
@@ -151,6 +156,7 @@ export function experiment(state) {
       const change=find(d,"changes",r.change_id);
       return '<tr><td>'+titleCell(change?.title||r.change_id,short(r.id))+'</td><td>'+badge(r.status)+'</td><td>'+percent(ev?.metrics.recall)+'</td><td>'+percent(ev?.metrics.precision)+'</td><td>'+(ev?ev.metrics.unresolved:"—")+'</td><td><div class="actions"><a class="button small" href="#/run/'+h(r.id)+'">运行</a>'+(ev?'<a class="button small" href="#/evaluation/'+h(ev.id)+'">逐问题裁决</a>':r.status==="succeeded"?b("score-run","补充评分",r.id,"small"):"")+'</div></td></tr>';
     }).join("")):empty("等待运行","实验开始后会显示样本结果。"))).join("")+
+    strategyComparisons(report)+
     (e.errors.length?panel("执行与评分失败",e.errors.length+" ERRORS",'<div class="panel-body">'+e.errors.map(err=>'<p class="muted-note"><a href="#/run/'+h(err.run_id)+'">'+h(short(err.run_id))+'</a> · '+h(err.error)+'</p>').join("")+'</div>'):"");
 }
 export function evaluationView(state) {
@@ -169,7 +175,7 @@ export function evaluationView(state) {
       return findingCard(f,extra,i+1);
     }).join("")+(e.findings.length?"":empty("本次没有报告问题","参考问题的未命中情况如下。"))+
     '<div class="section-title"><h2>未命中的参考问题</h2><span class="section-meta">'+missed.length+' REFERENCES</span></div>'+
-    missed.map((f,i)=>findingCard(f,'<div class="reason">冻结标注中的问题；目前没有匹配的 Reviewer 输出。</div>',i+1)).join("")+'</section></div>'+
+    missed.map((f,i)=>findingCard(f,'<div class="reason">'+h(e.miss_diagnostics?.find(d=>d.reference_id===f.id)?.reason||'冻结标注中的问题；目前没有匹配的 Reviewer 输出。')+'</div>'+b("diagnose-miss","记录漏报归因",f.id,"small"),i+1)).join("")+'</section></div>'+
     panel("能力分项","按冻结参考标注统计",table(["维度","分项","命中 / 总数","Recall"],Object.entries(m.breakdown).flatMap(([dim,values])=>Object.entries(values).map(([key,item])=>'<tr><td>'+h({category:"问题类型",severity:"严重程度",context_level:"上下文层级"}[dim])+'</td><td>'+h(labels[key]||key)+'</td><td>'+item.matched+' / '+item.total+'</td><td>'+percent(item.recall)+'</td></tr>')).join("")));
 }
 export function renderPage(state) {
