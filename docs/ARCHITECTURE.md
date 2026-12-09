@@ -4,12 +4,12 @@
 
 ```text
 Web workbench / local HTTP API
-                 |
-              Platform
-        /        |          \
- DatasetEngine ReviewEngine EvaluationEngine
-        \        |          /
-        Store / RepositoryStore / Provider adapters
+               |
+            Platform
+               |
+ ChangeService DatasetEngine ReviewEngine EvaluationEngine
+               |
+ Store / RepositoryStore / Provider adapters
 ```
 
 使用模块化单体与 SQLite，后台线程池并发上限为 2。前端是原生 ES Modules，不依赖 CDN、构建系统或框架。后续可沿现有 Engine 接口拆分 Worker 与服务。
@@ -18,7 +18,7 @@ Web workbench / local HTTP API
 
 | 对象 | 归属 | 可变性 |
 |---|---|---|
-| ChangeSpec / 源码快照 | 共享基础层 | 不可覆盖 |
+| ChangeSpec / 源码快照 | ChangeService / RepositoryStore | 不可覆盖 |
 | Sample / 当前候选列表 | Dataset | 可编辑，带乐观修订检查 |
 | AnnotationRevision | Dataset | 追加，不可覆盖 |
 | DatasetVersion | Dataset | 不可覆盖 |
@@ -32,6 +32,8 @@ Web workbench / local HTTP API
 ## ChangeSpec
 
 保留仓库身份、请求 base、head、comparison_mode、实际 diff base、diff_hash、变更文件列表与两个源码快照的 hash。
+
+`ChangeService.import_change(payload)` 导入固定快照并持久化 ChangeSpec。独立导入只生成 ChangeSpec，可以把返回的 `id` 作为 `change_id` 提交给 `POST /api/runs`，用途默认为 `standalone`。需要制作数据集时，通过 `DatasetEngine.create_sample(change_id)` 创建草稿样本。同一 Change 已有样本时，该方法返回原样本并保留已有标注。
 
 - direct：比较 base 与 head 的树。
 - merge_base：先解析 base/head 的共同祖先，作为实际 diff base。
@@ -73,7 +75,8 @@ Experiment 固定 DatasetVersion 与模型接入列表、重复次数和 Judge �
 |---|---|---|
 | GET | /api/state | 工作空间状态 |
 | POST | /api/repositories/commits | 只读识别仓库与分页提交列表 |
-| POST | /api/samples | 导入本地变更 |
+| POST | /api/changes | 导入本地变更，返回 ChangeSpec |
+| POST | /api/samples | 导入本地变更并创建草稿样本，返回 Sample |
 | POST | /api/samples/:id/annotations | 人工标注修订 |
 | POST | /api/samples/:id/reviewed | 记录审核范围 |
 | POST | /api/samples/:id/proposals | 评测新发现回流 |
@@ -93,6 +96,8 @@ Experiment 固定 DatasetVersion 与模型接入列表、重复次数和 Judge �
 | POST | /api/experiments | 创建批量实验 |
 | POST | /api/experiments/:id/cancel | 请求取消实验 |
 | GET | /api/experiments/:id/report | 最新评分修订报告 |
+
+`POST /api/changes` 和 `POST /api/samples` 都接收 `repository_path`、`base_commit`、`head_commit`，以及可选的 `comparison_mode`（默认 `direct`）和 `title`。成功返回 HTTP 201。
 
 ## 凭据与网络
 

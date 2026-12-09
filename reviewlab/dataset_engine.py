@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import re
 import unicodedata
+from .change_service import ChangeService
 from .domain import DomainError, digest, fingerprint, normalize_finding, now, require, text, uid
 
 def duplicate_key(finding):
@@ -21,19 +22,26 @@ def same_candidate(finding, candidate):
 
 
 class DatasetEngine:
-    def __init__(self, store, repositories):
+    def __init__(self, store, repositories, changes=None):
         self.store, self.repositories = store, repositories
+        self.changes = changes if changes is not None else ChangeService(store, repositories)
 
     def import_sample(self, payload):
-        change = self.repositories.import_change(
-            payload.get("repository_path"), payload.get("base_commit"), payload.get("head_commit"),
-            payload.get("comparison_mode", "direct"), payload.get("title", ""))
-        self.store.put("changes", change)
-        return self.store.put("samples", {
-            "id": uid("sample"), "change_id": change["id"], "title": change["title"],
-            "status": "draft", "revision": 0, "candidates": [], "scope_note": "",
-            "coverage": "partial", "tags": [], "created_at": now()
-        })
+        change = self.changes.import_change(payload)
+        return self.create_sample(change["id"])
+
+    def create_sample(self, change_id):
+        with self.store.lock:
+            change = self.store.get("changes", change_id)
+            existing = next((sample for sample in self.store.list("samples")
+                             if sample["change_id"] == change_id), None)
+            if existing is not None:
+                return existing
+            return self.store.put("samples", {
+                "id": uid("sample"), "change_id": change["id"], "title": change["title"],
+                "status": "draft", "revision": 0, "candidates": [], "scope_note": "",
+                "coverage": "partial", "tags": [], "created_at": now()
+            })
 
     def add_candidates(self, run):
         with self.store.lock:

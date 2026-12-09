@@ -2,6 +2,7 @@
 from pathlib import Path
 from .store import Store
 from .repository import RepositoryStore
+from .change_service import ChangeService
 from .dataset_engine import DatasetEngine
 from .review_engine import ReviewEngine
 from .evaluation_engine import EvaluationEngine
@@ -12,7 +13,8 @@ class Platform:
         self.store = Store(data_dir)
         self.store.interrupt_orphans()
         self.repositories = RepositoryStore(data_dir)
-        self.datasets = DatasetEngine(self.store, self.repositories)
+        self.changes = ChangeService(self.store, self.repositories)
+        self.datasets = DatasetEngine(self.store, self.repositories, self.changes)
         self.reviews = ReviewEngine(self.store, self.repositories, self.datasets)
         self.evaluation = EvaluationEngine(self.store, self.reviews)
         self.verification = VerificationWorker(self.store, self.repositories, self.reviews)

@@ -119,7 +119,9 @@ class Handler(BaseHTTPRequestHandler):
             if segments == ["api", "repositories", "commits"]:
                 return self.json(p.repositories.list_commits(
                     body.get("repository_path"), body.get("limit", 100), body.get("offset", 0)))
-            if segments == ["api", "samples"]:
+            if segments == ["api", "changes"]:
+                result = p.changes.import_change(body)
+            elif segments == ["api", "samples"]:
                 result = p.datasets.import_sample(body)
             elif segments == ["api", "benchmarks", "import"]:
                 result = p.datasets.import_benchmark(body)

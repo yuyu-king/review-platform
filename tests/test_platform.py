@@ -122,6 +122,32 @@ class SnapshotTests(Fixture):
             self.p.repositories.unpack(self.change, self.root/"unpack")
 
 class DatasetTests(Fixture):
+    def test_create_sample_from_imported_change_and_freeze_after_prelabel(self):
+        self.change = self.p.changes.import_change({
+            "repository_path": str(self.repo), "base_commit": self.base,
+            "head_commit": self.head, "title": "Dataset candidate"})
+        sample = self.p.datasets.create_sample(self.change["id"])
+        self.assertEqual(sample["change_id"], self.change["id"])
+        self.assertEqual(sample["title"], self.change["title"])
+        self.assertEqual(sample["status"], "draft")
+        self.assertEqual(sample["candidates"], [])
+        self.assertEqual(len(self.p.store.list("changes")), 2)
+
+        run = self.mocked_run(purpose="annotation")
+        self.assertEqual(run["status"], "succeeded")
+        sample = self.p.datasets.create_sample(self.change["id"])
+        candidates = sample["candidates"]
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["status"], "pending")
+        self.assertEqual(candidates[0]["source_run_ids"], [run["id"]])
+        self.assertEqual(len(self.p.store.list("samples")), 2)
+        self.p.datasets.annotate(sample["id"], {"candidate_id": candidates[0]["id"],
+            "expected_revision": sample["revision"], "finding": candidates[0]["finding"], "status": "confirmed"})
+        self.p.datasets.mark_reviewed(sample["id"], {})
+        version = self.p.datasets.freeze({"name": "from change", "version": "1", "sample_ids": [sample["id"]]})
+        self.assertEqual(version["samples"][0]["change_id"], self.change["id"])
+        self.assertEqual(len(version["samples"][0]["references"]), 1)
+
     def test_complete_review_without_form_fields_records_scope_and_freezes(self):
         self.p.datasets.annotate(self.sample["id"], {"finding": RAW, "status": "confirmed"})
         for payload in ({}, {"scope_note":"  ","coverage":"reviewed_scope"}):
@@ -299,6 +325,24 @@ class EvaluationTests(Fixture):
                 {"matches":[{"finding_id":"unknown","reference_id":finding["id"]}]})
 
 class ExecutionTests(Fixture):
+    def test_reopens_legacy_change_and_review_run(self):
+        # Reproduce persistence before ChangeService and before review strategy fields.
+        change = self.p.repositories.import_change(str(self.repo), self.base, self.head)
+        self.p.store.put("changes", change)
+        reviewer = self.api_reviewer()
+        run = self.p.store.put("runs", {
+            "id": "run_legacy", "change_id": change["id"], "reviewer_version_id": reviewer["id"],
+            "reviewer_config_hash": reviewer["config_hash"], "reviewer_snapshot": reviewer,
+            "purpose": "standalone", "status": "succeeded", "timeout_seconds": 10, "findings": [normalize_finding(RAW)],
+            "summary": "Saved review", "usage": {}, "error": None, "parent_run_id": None, "experiment_id": None,
+        })
+        self.p.close()
+        self.p = Platform(self.root / "data")
+        state = self.p.state()
+        self.assertIn(change, state["changes"])
+        self.assertEqual(state["runs"], [run])
+        self.assertEqual(self.p.repositories.read(change, "calculator.py")["total_lines"], 2)
+
     def test_change_summary_is_saved_separately_and_old_outputs_remain_compatible(self):
         run = self.mocked_run(json.dumps({"summary":"发现零除回归", "change_summary":"删除 divide 的零除保护。", "findings":[RAW]}))
         self.assertEqual(run["status"], "succeeded")
@@ -396,6 +440,58 @@ class ExecutionTests(Fixture):
         self.assertEqual(report["groups"][0]["completion_rate"],1)
 
 class LocalAPITests(Fixture):
+    def test_import_change_and_run_standalone_after_repository_moves(self):
+        server = WorkbenchServer(("127.0.0.1", 0), self.p)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_port}/api"
+        headers = {"Content-Type": "application/json", "X-ReviewLab-Token": server.csrf_token}
+
+        def post(path, payload):
+            request = urllib.request.Request(url + path, json.dumps(payload).encode(), headers)
+            with urllib.request.urlopen(request, timeout=5) as response:
+                self.assertEqual(response.status, 201)
+                return json.load(response)["data"]
+
+        try:
+            legacy_sample = post("/samples", {"repository_path": str(self.repo),
+                                             "base_commit": self.base, "head_commit": self.head})
+            with (self.repo / "calculator.py").open("a") as source:
+                source.write("# Division implementation\n")
+            git(self.repo, "add", "calculator.py")
+            git(self.repo, "commit", "-m", "document division")
+            change = post("/changes", {"repository_path": str(self.repo), "base_commit": "HEAD^", "head_commit": "HEAD",
+                                       "comparison_mode": "merge_base", "title": "Standalone API change"})
+            self.assertEqual(change, self.p.store.get("changes", change["id"]))
+            self.assertEqual(change["requested_base_commit"], self.head)
+            self.assertEqual(change["head_commit"], git(self.repo, "rev-parse", "HEAD"))
+            self.assertEqual(change["comparison_mode"], "merge_base")
+            self.assertNotEqual(change["id"], legacy_sample["change_id"])
+            original_samples = [legacy_sample, self.sample]
+            self.assertCountEqual(self.p.state()["samples"], original_samples)
+
+            self.repo.rename(self.root / "moved-source")
+            reviewer = self.api_reviewer()
+            with patch("reviewlab.review_engine.run_api", return_value={"raw": RESULT, "usage": {}}):
+                run = post("/runs", {"change_id": change["id"], "reviewer_version_id": reviewer["id"]})
+                self.assertEqual(run["change_id"], change["id"])
+                self.assertEqual(run["purpose"], "standalone")
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    run = self.p.store.get("runs", run["id"])
+                    if run.get("finished_at"):
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(run["status"], "succeeded", run["error"])
+            self.assertEqual(len(run["findings"]), 1)
+            self.assertCountEqual(self.p.state()["samples"], original_samples)
+            with urllib.request.urlopen(url + f"/changes/{change['id']}/file?path=calculator.py", timeout=5) as response:
+                self.assertEqual(json.load(response)["data"]["total_lines"], 3)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
     def test_openai_compatible_protocol_and_tool_roundtrip(self):
         self.p.datasets.annotate(self.sample["id"], {"finding": dict(RAW, description="GROUND_TRUTH_ONLY_SENTINEL"), "reason": "fixture ground truth"})
         seen=[]
